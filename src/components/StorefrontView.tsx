@@ -1,0 +1,408 @@
+import { ArrowRight, Ruler, Search, Sparkles, Truck, RefreshCw, ShieldCheck, X } from 'lucide-react';
+import { HERO_LOOKBOOK_IMAGE } from '../data/initialStoreData';
+import { getLocalizedProductText, TRANSLATIONS, type Language } from '../i18n/translations';
+import type { AgeSizeKey, CategoryFilter, Product, ProductCategory } from '../types/store';
+import { formatUZS } from '../utils/format';
+import { SafeImage } from './SafeImage';
+
+interface StorefrontViewProps {
+  lang: Language;
+  products: Product[];
+  selectedCategory: CategoryFilter;
+  selectedAge: AgeSizeKey | 'All';
+  searchQuery: string;
+  onSelectCategory: (cat: CategoryFilter) => void;
+  onSelectAge: (age: AgeSizeKey | 'All') => void;
+  onSearchChange: (q: string) => void;
+  onOpenProduct: (productId: string) => void;
+  onQuickAdd: (productId: string, size: AgeSizeKey) => void;
+  onOpenSizeGuide: () => void;
+}
+
+const CATEGORIES: CategoryFilter[] = ['All', 'Hoodies', 'Dresses', 'Denim', 'Sets', 'Sale'];
+const AGE_KEYS: AgeSizeKey[] = ['8-9y', '10-11y', '12-13y', '14-16y'];
+
+export function StorefrontView({
+  lang,
+  products,
+  selectedCategory,
+  selectedAge,
+  searchQuery,
+  onSelectCategory,
+  onSelectAge,
+  onSearchChange,
+  onOpenProduct,
+  onQuickAdd,
+  onOpenSizeGuide,
+}: StorefrontViewProps) {
+  const t = TRANSLATIONS[lang];
+
+  const categoryLabel = (cat: CategoryFilter | ProductCategory): string => {
+    switch (cat) {
+      case 'All':
+        return t.nav.all;
+      case 'Hoodies':
+        return t.nav.hoodies;
+      case 'Dresses':
+        return t.nav.dresses;
+      case 'Denim':
+        return t.nav.denim;
+      case 'Sets':
+        return t.nav.sets;
+      case 'Sale':
+        return t.nav.sale;
+    }
+  };
+
+  const scrollToCatalog = () => {
+    const el = document.getElementById('catalog-section');
+    el?.scrollIntoView({ behavior: 'smooth' });
+  };
+
+  return (
+    <div className="bg-white">
+      {/* 1. Storefront Hero */}
+      <section className="border-b border-zinc-200 bg-zinc-50/60">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 lg:py-12">
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-10 items-stretch">
+            <div className="lg:col-span-5 flex flex-col justify-center space-y-6 py-2">
+              <div className="text-xs font-semibold tracking-wide text-rose-600 flex flex-wrap items-center gap-2">
+                <span>{t.hero.kickerLeft}</span>
+                <span aria-hidden="true">·</span>
+                <span>{t.hero.kickerRight}</span>
+              </div>
+
+              <h1 className="font-display text-4xl sm:text-5xl font-extrabold tracking-tight text-zinc-950 leading-[1.08] text-balance">
+                {t.hero.headline}
+              </h1>
+
+              <p className="text-base text-zinc-600 leading-relaxed max-w-md">
+                {t.hero.subtitle}
+              </p>
+
+              <div className="flex flex-wrap items-center gap-3 pt-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    onSelectCategory('All');
+                    scrollToCatalog();
+                  }}
+                  className="inline-flex items-center gap-2 px-6 py-3 min-h-[44px] rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-sm font-semibold whitespace-nowrap shrink-0 transition-colors duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-600 focus-visible:ring-offset-2"
+                >
+                  <span>{t.hero.shopCta}</span>
+                  <ArrowRight className="w-4 h-4" />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={onOpenSizeGuide}
+                  className="inline-flex items-center gap-2 px-5 py-3 min-h-[44px] rounded-lg bg-white border border-zinc-300 hover:border-zinc-900 text-zinc-900 text-sm font-semibold whitespace-nowrap shrink-0 transition-colors duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-900"
+                >
+                  <Ruler className="w-4 h-4 text-zinc-600" />
+                  <span>{t.hero.sizeGuideCta}</span>
+                </button>
+              </div>
+            </div>
+
+            <div className="lg:col-span-7">
+              <div className="relative h-full min-h-[280px] sm:min-h-[360px] lg:min-h-[440px] rounded-2xl overflow-hidden border border-zinc-200 bg-zinc-100">
+                <SafeImage
+                  src={HERO_LOOKBOOK_IMAGE}
+                  alt={t.hero.imageAlt}
+                  className="w-full h-full object-cover object-center"
+                />
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* 2. Catalog Filter Toolbar & Product Grid */}
+      <section id="catalog-section" className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-10 sm:py-12 space-y-8">
+        <div className="space-y-4 pb-6 border-b border-zinc-200">
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+            {/* Category Tabs */}
+            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar p-1 bg-zinc-100 rounded-xl w-full md:w-auto">
+              {CATEGORIES.map((category) => {
+                const isActive = selectedCategory === category;
+                return (
+                  <button
+                    key={category}
+                    type="button"
+                    onClick={() => onSelectCategory(category)}
+                    className={`px-4 py-2 min-h-[40px] rounded-lg text-sm font-semibold whitespace-nowrap shrink-0 transition-colors duration-150 cursor-pointer ${
+                      isActive
+                        ? category === 'Sale'
+                          ? 'bg-rose-600 text-white shadow-xs'
+                          : 'bg-white text-zinc-950 shadow-xs'
+                        : category === 'Sale'
+                        ? 'text-rose-600 hover:text-rose-700'
+                        : 'text-zinc-600 hover:text-zinc-950'
+                    }`}
+                  >
+                    {categoryLabel(category)}
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Search Input */}
+            <div className="relative w-full md:w-72">
+              <Search className="w-4 h-4 text-zinc-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => onSearchChange(e.target.value)}
+                placeholder={t.catalog.searchPlaceholder}
+                aria-label={t.catalog.searchAria}
+                className="w-full pl-10 pr-9 py-2.5 min-h-[42px] rounded-xl border border-zinc-200 bg-zinc-50 focus:bg-white focus:border-zinc-900 focus:outline-none text-sm text-zinc-900 placeholder:text-zinc-400 transition-colors"
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => onSearchChange('')}
+                  aria-label={t.catalog.clearSearch}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-zinc-400 hover:text-zinc-700 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* Age Filter Row */}
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2 overflow-x-auto no-scrollbar">
+              <span className="text-xs font-semibold text-zinc-500 whitespace-nowrap shrink-0 mr-1">
+                {t.catalog.filterByAge}
+              </span>
+              <button
+                type="button"
+                onClick={() => onSelectAge('All')}
+                className={`px-3.5 py-1.5 min-h-[36px] rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 border transition-colors duration-150 cursor-pointer ${
+                  selectedAge === 'All'
+                    ? 'bg-zinc-900 border-zinc-900 text-white'
+                    : 'bg-white border-zinc-200 text-zinc-700 hover:border-zinc-400'
+                }`}
+              >
+                {t.catalog.allAges}
+              </button>
+              {AGE_KEYS.map((ageKey) => {
+                const isActive = selectedAge === ageKey;
+                return (
+                  <button
+                    key={ageKey}
+                    type="button"
+                    onClick={() => onSelectAge(ageKey)}
+                    className={`px-3.5 py-1.5 min-h-[36px] rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 border transition-colors duration-150 cursor-pointer ${
+                      isActive
+                        ? 'bg-zinc-900 border-zinc-900 text-white'
+                        : 'bg-white border-zinc-200 text-zinc-700 hover:border-zinc-400'
+                    }`}
+                  >
+                    {t.ageLabels[ageKey]}
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="flex items-center gap-4 text-xs text-zinc-500">
+              <span className="tabular-nums font-medium">
+                {t.catalog.stylesAvailable(products.length)}
+              </span>
+              {(selectedCategory !== 'All' || selectedAge !== 'All' || searchQuery.trim() !== '') && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onSelectCategory('All');
+                    onSelectAge('All');
+                    onSearchChange('');
+                  }}
+                  className="text-rose-600 hover:text-rose-700 font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  {t.catalog.resetFilters}
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+
+        {/* Product Grid */}
+        {products.length === 0 ? (
+          <div className="py-16 px-6 text-center border border-zinc-200 rounded-2xl bg-zinc-50/50 space-y-3">
+            <Sparkles className="w-8 h-8 text-rose-500 mx-auto" strokeWidth={1.5} />
+            <h2 className="font-display text-xl font-bold text-zinc-900">
+              {t.catalog.emptyTitle}
+            </h2>
+            <p className="text-sm text-zinc-600 max-w-md mx-auto">
+              {t.catalog.emptyDesc}
+            </p>
+            <button
+              type="button"
+              onClick={() => {
+                onSelectCategory('All');
+                onSelectAge('All');
+                onSearchChange('');
+              }}
+              className="mt-2 px-5 py-2.5 rounded-lg bg-zinc-900 text-white text-sm font-semibold hover:bg-rose-600 transition-colors cursor-pointer"
+            >
+              {t.catalog.showAll}
+            </button>
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-7">
+            {products.map((product) => {
+              const localized = getLocalizedProductText(product.id, lang, {
+                title: product.title,
+                description: product.description,
+                fabric: product.fabric,
+                care: product.care,
+              });
+              const hasDiscount =
+                product.originalPriceUzs !== null && product.originalPriceUzs > product.priceUzs;
+              const discountPct =
+                hasDiscount && product.originalPriceUzs
+                  ? Math.round(
+                      ((product.originalPriceUzs - product.priceUzs) / product.originalPriceUzs) *
+                        100,
+                    )
+                  : 0;
+
+              return (
+                <article
+                  key={product.id}
+                  className="group flex flex-col bg-white border border-zinc-200 rounded-2xl overflow-hidden hover:-translate-y-0.5 hover:shadow-lg transition-all duration-200"
+                >
+                  <button
+                    type="button"
+                    onClick={() => onOpenProduct(product.id)}
+                    className="relative aspect-[3/4] w-full bg-zinc-100 overflow-hidden text-left cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-rose-600"
+                  >
+                    <SafeImage
+                      src={product.images[0]}
+                      alt={localized.title}
+                      className="w-full h-full object-cover object-center group-hover:scale-[1.03] transition-transform duration-300"
+                    />
+                  </button>
+
+                  <div className="p-5 flex-1 flex flex-col justify-between gap-4">
+                    <div className="space-y-1.5">
+                      <div className="flex items-center gap-2 text-xs text-zinc-500">
+                        <span className="uppercase tracking-wider font-medium">
+                          {categoryLabel(product.category)}
+                        </span>
+                        {hasDiscount && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className="text-rose-600 font-semibold tabular-nums">
+                              {t.catalog.savePct(discountPct)}
+                            </span>
+                          </>
+                        )}
+                      </div>
+
+                      <h2 className="text-base font-semibold text-zinc-950 leading-snug">
+                        <button
+                          type="button"
+                          onClick={() => onOpenProduct(product.id)}
+                          className="text-left hover:text-rose-600 transition-colors cursor-pointer"
+                        >
+                          {localized.title}
+                        </button>
+                      </h2>
+
+                      <div className="flex items-baseline gap-2.5 pt-0.5 tabular-nums">
+                        <span className="text-[15px] font-bold text-zinc-950">
+                          {formatUZS(product.priceUzs, lang)}
+                        </span>
+                        {hasDiscount && product.originalPriceUzs && (
+                          <span className="text-xs text-zinc-400 line-through">
+                            {formatUZS(product.originalPriceUzs, lang)}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="pt-3 border-t border-zinc-100 space-y-2">
+                      <div className="flex items-center justify-between text-xs text-zinc-500">
+                        <span>{t.catalog.quickAddSize}</span>
+                        <button
+                          type="button"
+                          onClick={() => onOpenProduct(product.id)}
+                          className="text-zinc-900 font-medium hover:text-rose-600 transition-colors cursor-pointer"
+                        >
+                          {t.catalog.details}
+                        </button>
+                      </div>
+                      <div className="grid grid-cols-4 gap-1.5">
+                        {AGE_KEYS.map((sizeKey) => {
+                          const qty = product.ageSizes[sizeKey] ?? 0;
+                          const available = qty > 0;
+                          return (
+                            <button
+                              key={sizeKey}
+                              type="button"
+                              disabled={!available}
+                              onClick={() => onQuickAdd(product.id, sizeKey)}
+                              title={
+                                available
+                                  ? t.catalog.addTitle(sizeKey, qty)
+                                  : t.catalog.outTitle(sizeKey)
+                              }
+                              className={`py-2 px-1 rounded-lg text-xs font-mono font-medium whitespace-nowrap transition-colors duration-150 ${
+                                available
+                                  ? 'bg-zinc-100 text-zinc-900 hover:bg-rose-600 hover:text-white cursor-pointer'
+                                  : 'bg-zinc-50 text-zinc-300 line-through cursor-not-allowed'
+                              }`}
+                            >
+                              {sizeKey}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  </div>
+                </article>
+              );
+            })}
+          </div>
+        )}
+      </section>
+
+      {/* 3. Promises */}
+      <section className="border-t border-zinc-200 bg-zinc-50/70">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-12">
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-8">
+            <div className="space-y-2">
+              <Truck className="w-5 h-5 text-rose-600" strokeWidth={1.75} />
+              <h3 className="font-display text-base font-bold text-zinc-950">
+                {t.promises.deliveryTitle}
+              </h3>
+              <p className="text-sm text-zinc-600 leading-relaxed">
+                {t.promises.deliveryDesc}
+              </p>
+            </div>
+            <div className="space-y-2">
+              <RefreshCw className="w-5 h-5 text-rose-600" strokeWidth={1.75} />
+              <h3 className="font-display text-base font-bold text-zinc-950">
+                {t.promises.swapTitle}
+              </h3>
+              <p className="text-sm text-zinc-600 leading-relaxed">
+                {t.promises.swapDesc}
+              </p>
+            </div>
+            <div className="space-y-2">
+              <ShieldCheck className="w-5 h-5 text-rose-600" strokeWidth={1.75} />
+              <h3 className="font-display text-base font-bold text-zinc-950">
+                {t.promises.payTitle}
+              </h3>
+              <p className="text-sm text-zinc-600 leading-relaxed">
+                {t.promises.payDesc}
+              </p>
+            </div>
+          </div>
+        </div>
+      </section>
+    </div>
+  );
+}

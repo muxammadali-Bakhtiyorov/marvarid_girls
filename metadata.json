@@ -1,0 +1,6 @@
+{
+  "name": "Marvarid Girls",
+  "description": "Trendy everyday clothing store for girls aged 8 to 16 in Uzbekistan.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

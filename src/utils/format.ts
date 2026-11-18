@@ -1,0 +1,87 @@
+import type { Language } from '../i18n/translations';
+import type { AgeSizeKey, ProductCategory } from '../types/store';
+
+export function formatUZS(amount: number, lang: Language = 'ru'): string {
+  const rounded = Math.round(amount);
+  const formatted = rounded.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ' ');
+  const unit = lang === 'ru' ? 'сум' : lang === 'uz' ? "so'm" : 'UZS';
+  return `${formatted} ${unit}`;
+}
+
+export function getTotalStock(ageSizes: Record<AgeSizeKey, number>): number {
+  return Object.values(ageSizes).reduce((sum, count) => sum + Math.max(0, count), 0);
+}
+
+export interface ParsedTelegramCaption {
+  title: string;
+  priceUzs: number;
+  ageSizes: Record<AgeSizeKey, number>;
+  category: ProductCategory;
+}
+
+const CATEGORY_MAP: Record<string, ProductCategory> = {
+  hoodies: 'Hoodies',
+  hoodie: 'Hoodies',
+  dresses: 'Dresses',
+  dress: 'Dresses',
+  denim: 'Denim',
+  jeans: 'Denim',
+  sets: 'Sets',
+  set: 'Sets',
+};
+
+/**
+ * Mirrors server.ts caption parser:
+ * "Title | PriceUZS | 8-9y:qty, 10-11y:qty | Category"
+ */
+export function parseTelegramCaption(caption: string): ParsedTelegramCaption {
+  const parts = caption.split('|').map((p) => p.trim());
+  if (parts.length !== 4) {
+    throw new Error('Caption must have 4 fields separated by "|": Title | PriceUZS | Sizes | Category');
+  }
+
+  const [title, priceRaw, sizesRaw, categoryRaw] = parts;
+  if (!title || title.length > 200) {
+    throw new Error('Title must be between 1 and 200 characters.');
+  }
+
+  const priceDigits = priceRaw.replace(/[\s,._]/g, '');
+  if (!/^\d+$/.test(priceDigits) || Number(priceDigits) <= 0) {
+    throw new Error('Price must be a positive whole number in UZS.');
+  }
+  const priceUzs = Number(priceDigits);
+
+  const ageSizes: Record<AgeSizeKey, number> = {
+    '8-9y': 0,
+    '10-11y': 0,
+    '12-13y': 0,
+    '14-16y': 0,
+  };
+
+  let parsedAnySize = false;
+  for (const chunk of sizesRaw.split(',')) {
+    const trimmed = chunk.trim();
+    if (!trimmed) continue;
+    const [labelRaw, qtyRaw] = trimmed.split(':').map((s) => s.trim());
+    const normalizedLabel = labelRaw?.toLowerCase() as AgeSizeKey;
+    if (!(normalizedLabel in ageSizes)) {
+      throw new Error(`Unsupported size "${labelRaw}". Use 8-9y, 10-11y, 12-13y, or 14-16y.`);
+    }
+    if (!qtyRaw || !/^\d+$/.test(qtyRaw)) {
+      throw new Error(`Invalid stock quantity for ${labelRaw}.`);
+    }
+    ageSizes[normalizedLabel] = Number(qtyRaw);
+    parsedAnySize = true;
+  }
+
+  if (!parsedAnySize) {
+    throw new Error('Provide at least one size quantity (e.g. 10-11y:5).');
+  }
+
+  const mappedCategory = CATEGORY_MAP[categoryRaw.toLowerCase()];
+  if (!mappedCategory) {
+    throw new Error('Category must be one of: Hoodies, Dresses, Denim, Sets.');
+  }
+
+  return { title, priceUzs, ageSizes, category: mappedCategory };
+}

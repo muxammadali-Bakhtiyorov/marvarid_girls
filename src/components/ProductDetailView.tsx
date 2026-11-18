@@ -1,0 +1,355 @@
+import { useEffect, useState } from 'react';
+import {
+  ArrowLeft,
+  CheckCircle2,
+  AlertTriangle,
+  XCircle,
+  Ruler,
+  ShoppingBag,
+  Truck,
+} from 'lucide-react';
+import { AGE_SIZE_SPECS } from '../data/initialStoreData';
+import { getLocalizedProductText, TRANSLATIONS, type Language } from '../i18n/translations';
+import type { AgeSizeKey, Product, ProductCategory } from '../types/store';
+import { formatUZS } from '../utils/format';
+import { SafeImage } from './SafeImage';
+
+interface ProductDetailViewProps {
+  lang: Language;
+  product: Product;
+  relatedProducts: Product[];
+  onBack: () => void;
+  onAddToBag: (productId: string, size: AgeSizeKey) => void;
+  onOpenSizeGuide: () => void;
+  onSelectProduct: (productId: string) => void;
+}
+
+export function ProductDetailView({
+  lang,
+  product,
+  relatedProducts,
+  onBack,
+  onAddToBag,
+  onOpenSizeGuide,
+  onSelectProduct,
+}: ProductDetailViewProps) {
+  const t = TRANSLATIONS[lang];
+  const [activeImageIdx, setActiveImageIdx] = useState(0);
+  const [selectedSize, setSelectedSize] = useState<AgeSizeKey>('10-11y');
+
+  const categoryLabel = (cat: ProductCategory): string => {
+    switch (cat) {
+      case 'Hoodies':
+        return t.nav.hoodies;
+      case 'Dresses':
+        return t.nav.dresses;
+      case 'Denim':
+        return t.nav.denim;
+      case 'Sets':
+        return t.nav.sets;
+    }
+  };
+
+  useEffect(() => {
+    setActiveImageIdx(0);
+    const firstAvailable = AGE_SIZE_SPECS.find((s) => (product.ageSizes[s.key] ?? 0) > 0);
+    if (firstAvailable) {
+      setSelectedSize(firstAvailable.key);
+    }
+  }, [product]);
+
+  const localized = getLocalizedProductText(product.id, lang, {
+    title: product.title,
+    description: product.description,
+    fabric: product.fabric,
+    care: product.care,
+  });
+
+  const currentStock = product.ageSizes[selectedSize] ?? 0;
+  const hasDiscount =
+    product.originalPriceUzs !== null && product.originalPriceUzs > product.priceUzs;
+  const savingsUzs =
+    hasDiscount && product.originalPriceUzs ? product.originalPriceUzs - product.priceUzs : 0;
+
+  return (
+    <div className="bg-white pb-24 lg:pb-14">
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-10 space-y-12">
+        {/* Breadcrumb */}
+        <nav aria-label="Breadcrumb" className="flex items-center gap-2 text-xs text-zinc-500">
+          <button
+            type="button"
+            onClick={onBack}
+            className="inline-flex items-center gap-1.5 font-semibold text-zinc-700 hover:text-rose-600 transition-colors cursor-pointer"
+          >
+            <ArrowLeft className="w-3.5 h-3.5" />
+            <span>{t.pdp.backToCatalog}</span>
+          </button>
+          <span aria-hidden="true">/</span>
+          <span>{categoryLabel(product.category)}</span>
+          <span aria-hidden="true">/</span>
+          <span className="text-zinc-900 font-medium truncate max-w-[200px] sm:max-w-none">
+            {localized.title}
+          </span>
+        </nav>
+
+        {/* Main 2-column PDP */}
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-12 items-start">
+          {/* Left: Gallery */}
+          <div className="lg:col-span-7 space-y-4">
+            <div className="aspect-[3/4] max-h-[680px] w-full rounded-2xl overflow-hidden bg-zinc-100 border border-zinc-200">
+              <SafeImage
+                src={product.images[activeImageIdx] || product.images[0]}
+                alt={localized.title}
+                className="w-full h-full object-cover object-center"
+              />
+            </div>
+
+            {product.images.length > 1 && (
+              <div className="flex items-center gap-3">
+                {product.images.map((img, idx) => (
+                  <button
+                    key={`${product.id}-thumb-${idx}`}
+                    type="button"
+                    onClick={() => setActiveImageIdx(idx)}
+                    className={`w-20 aspect-[3/4] rounded-xl overflow-hidden border-2 transition-all cursor-pointer ${
+                      activeImageIdx === idx
+                        ? 'border-rose-600'
+                        : 'border-zinc-200 opacity-70 hover:opacity-100'
+                    }`}
+                  >
+                    <SafeImage
+                      src={img}
+                      alt={`${localized.title} ${idx + 1}`}
+                      className="w-full h-full object-cover"
+                    />
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Right: Contiguous Purchase Module */}
+          <div className="lg:col-span-5 lg:sticky lg:top-24 space-y-6">
+            <div className="space-y-3 pb-6 border-b border-zinc-200">
+              <div className="flex items-center gap-2 text-xs text-zinc-500">
+                <span className="uppercase tracking-wider font-semibold">
+                  {categoryLabel(product.category)}
+                </span>
+                <span aria-hidden="true">·</span>
+                <span>{t.pdp.agesBadge}</span>
+                {hasDiscount && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span className="text-rose-600 font-semibold tabular-nums">
+                      {t.pdp.saveAmount(formatUZS(savingsUzs, lang))}
+                    </span>
+                  </>
+                )}
+              </div>
+
+              <h1 className="font-display text-2xl sm:text-3xl font-extrabold text-zinc-950 tracking-tight leading-tight text-balance">
+                {localized.title}
+              </h1>
+
+              <div className="flex items-baseline gap-3 tabular-nums">
+                <span className="text-2xl font-bold text-zinc-950">
+                  {formatUZS(product.priceUzs, lang)}
+                </span>
+                {hasDiscount && product.originalPriceUzs && (
+                  <span className="text-base text-zinc-400 line-through">
+                    {formatUZS(product.originalPriceUzs, lang)}
+                  </span>
+                )}
+              </div>
+
+              <p className="text-sm text-zinc-600 leading-relaxed pt-1">
+                {localized.description}
+              </p>
+            </div>
+
+            {/* Age / Height Selector */}
+            <div className="space-y-3">
+              <div className="flex items-center justify-between">
+                <span className="text-sm font-semibold text-zinc-950">
+                  {t.pdp.selectSize}
+                </span>
+                <button
+                  type="button"
+                  onClick={onOpenSizeGuide}
+                  className="inline-flex items-center gap-1.5 text-xs font-semibold text-rose-600 hover:text-rose-700 cursor-pointer"
+                >
+                  <Ruler className="w-3.5 h-3.5" />
+                  <span>{t.pdp.sizeGuide}</span>
+                </button>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2.5">
+                {AGE_SIZE_SPECS.map((spec) => {
+                  const qty = product.ageSizes[spec.key] ?? 0;
+                  const isSelected = selectedSize === spec.key;
+                  const available = qty > 0;
+                  return (
+                    <button
+                      key={spec.key}
+                      type="button"
+                      onClick={() => setSelectedSize(spec.key)}
+                      className={`p-3.5 rounded-xl border text-left transition-all cursor-pointer ${
+                        isSelected
+                          ? 'border-rose-600 bg-rose-50/50 ring-1 ring-rose-600'
+                          : available
+                          ? 'border-zinc-200 bg-white hover:border-zinc-400'
+                          : 'border-zinc-200 bg-zinc-50 opacity-60'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-mono text-sm font-bold text-zinc-950">
+                          {spec.key}
+                        </span>
+                        <span className="text-xs text-zinc-500 tabular-nums">
+                          {spec.heightCm}
+                        </span>
+                      </div>
+                      <div className="text-xs text-zinc-600 mt-0.5">
+                        {t.ageLabels[spec.key]}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Stock Indicator */}
+              <div className="pt-1">
+                {currentStock > 4 ? (
+                  <p className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-700">
+                    <CheckCircle2 className="w-4 h-4 shrink-0" />
+                    <span className="tabular-nums">
+                      {t.pdp.inStock(currentStock, selectedSize)}
+                    </span>
+                  </p>
+                ) : currentStock > 0 ? (
+                  <p className="inline-flex items-center gap-1.5 text-xs font-medium text-amber-700">
+                    <AlertTriangle className="w-4 h-4 shrink-0" />
+                    <span className="tabular-nums">
+                      {t.pdp.lowStock(currentStock, selectedSize)}
+                    </span>
+                  </p>
+                ) : (
+                  <p className="inline-flex items-center gap-1.5 text-xs font-medium text-rose-700">
+                    <XCircle className="w-4 h-4 shrink-0" />
+                    <span>{t.pdp.outOfStockNote(selectedSize)}</span>
+                  </p>
+                )}
+              </div>
+            </div>
+
+            {/* Primary Add to Bag Button */}
+            <button
+              type="button"
+              disabled={currentStock <= 0}
+              onClick={() => onAddToBag(product.id, selectedSize)}
+              className={`w-full py-3.5 px-6 min-h-[48px] rounded-xl font-semibold text-sm inline-flex items-center justify-center gap-2 transition-colors duration-150 ${
+                currentStock > 0
+                  ? 'bg-rose-600 hover:bg-rose-700 text-white cursor-pointer'
+                  : 'bg-zinc-200 text-zinc-500 cursor-not-allowed'
+              }`}
+            >
+              <ShoppingBag className="w-4 h-4" />
+              <span className="tabular-nums">
+                {currentStock > 0
+                  ? t.pdp.addToBagWithPrice(formatUZS(product.priceUzs, lang))
+                  : t.pdp.sizeOutOfStock}
+              </span>
+            </button>
+
+            {/* Fabric, Care & Delivery */}
+            <div className="pt-6 border-t border-zinc-200 space-y-4 text-sm">
+              <div className="space-y-1">
+                <h2 className="font-semibold text-zinc-950">{t.pdp.fabricCareTitle}</h2>
+                <p className="text-zinc-600">{localized.fabric}</p>
+                <p className="text-zinc-500 text-xs">{localized.care}</p>
+              </div>
+
+              <div className="pt-4 border-t border-zinc-100 space-y-1">
+                <h2 className="font-semibold text-zinc-950 inline-flex items-center gap-1.5">
+                  <Truck className="w-4 h-4 text-rose-600" />
+                  <span>{t.pdp.deliveryPickupTitle}</span>
+                </h2>
+                <p className="text-zinc-600 text-xs leading-relaxed">
+                  {t.pdp.deliveryPickupDesc}
+                </p>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* Related Outfits */}
+        {relatedProducts.length > 0 && (
+          <section className="pt-10 border-t border-zinc-200 space-y-6">
+            <h2 className="font-display text-xl font-bold text-zinc-950">
+              {t.pdp.relatedTitle}
+            </h2>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-7">
+              {relatedProducts.slice(0, 3).map((item) => {
+                const relLoc = getLocalizedProductText(item.id, lang, {
+                  title: item.title,
+                  description: item.description,
+                  fabric: item.fabric,
+                  care: item.care,
+                });
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => onSelectProduct(item.id)}
+                    className="group text-left bg-white border border-zinc-200 rounded-2xl overflow-hidden hover:shadow-md transition-all cursor-pointer"
+                  >
+                    <div className="aspect-[3/4] bg-zinc-100 overflow-hidden">
+                      <SafeImage
+                        src={item.images[0]}
+                        alt={relLoc.title}
+                        className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-300"
+                      />
+                    </div>
+                    <div className="p-4 space-y-1">
+                      <div className="text-xs text-zinc-500 uppercase tracking-wider">
+                        {categoryLabel(item.category)}
+                      </div>
+                      <div className="text-sm font-semibold text-zinc-950 truncate">
+                        {relLoc.title}
+                      </div>
+                      <div className="text-sm font-bold text-zinc-950 tabular-nums">
+                        {formatUZS(item.priceUzs, lang)}
+                      </div>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </section>
+        )}
+      </div>
+
+      {/* Mobile Sticky Bottom Bar */}
+      <div className="lg:hidden fixed bottom-0 inset-x-0 z-30 bg-white border-t border-zinc-200 px-4 py-3 flex items-center justify-between gap-4">
+        <div className="min-w-0">
+          <div className="text-xs text-zinc-500 font-mono">{selectedSize}</div>
+          <div className="text-sm font-bold text-zinc-950 tabular-nums truncate">
+            {formatUZS(product.priceUzs, lang)}
+          </div>
+        </div>
+        <button
+          type="button"
+          disabled={currentStock <= 0}
+          onClick={() => onAddToBag(product.id, selectedSize)}
+          className={`px-5 py-2.5 min-h-[42px] rounded-lg text-sm font-semibold whitespace-nowrap shrink-0 transition-colors ${
+            currentStock > 0
+              ? 'bg-rose-600 text-white hover:bg-rose-700 cursor-pointer'
+              : 'bg-zinc-200 text-zinc-500 cursor-not-allowed'
+          }`}
+        >
+          {currentStock > 0 ? t.pdp.addToBagShort : t.pdp.outOfStockShort}
+        </button>
+      </div>
+    </div>
+  );
+}

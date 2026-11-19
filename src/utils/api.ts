@@ -44,6 +44,7 @@ interface RawDbOrder {
   address?: string | null;
   promo_code?: string | null;
   discount_uzs?: number | string | null;
+  payment_url?: string | null;
   items?: unknown;
   created_at?: string | null;
 }
@@ -145,6 +146,7 @@ export function mapDbOrder(row: RawDbOrder): Order {
     totalUzs: Math.max(0, Number(row.total_uzs ?? 0) || 0),
     discountUzs: Math.max(0, Number(row.discount_uzs ?? 0) || 0),
     promoCode: row.promo_code ? String(row.promo_code) : undefined,
+    paymentUrl: row.payment_url ? String(row.payment_url) : null,
     createdAt: formatTimestamp(row.created_at),
     items,
   };
@@ -248,6 +250,14 @@ export async function createOrderApi(
   return mapDbOrder(data.order);
 }
 
+export async function fetchOrderStatusApi(baseUrl: string, orderId: string): Promise<Order> {
+  const data = await requestJson<{ order: RawDbOrder }>(
+    baseUrl,
+    `/api/orders/${encodeURIComponent(orderId)}`,
+  );
+  return mapDbOrder(data.order);
+}
+
 export async function fetchAdminProducts(baseUrl: string, adminKey?: string): Promise<Product[]> {
   const data = await requestJson<{ products: RawDbProduct[] }>(
     baseUrl,
@@ -274,6 +284,48 @@ export async function updateAdminProduct(
     adminKey,
   );
   return mapDbProduct(data.product);
+}
+
+export async function deleteAdminProduct(
+  baseUrl: string,
+  productId: string,
+  adminKey?: string,
+): Promise<{ deletedId: string; deletedImagesCount: number }> {
+  const data = await requestJson<{ deletedId: string; deletedImagesCount: number }>(
+    baseUrl,
+    `/api/admin/products/${encodeURIComponent(productId)}`,
+    { method: 'DELETE' },
+    adminKey,
+  );
+  return {
+    deletedId: data.deletedId ?? productId,
+    deletedImagesCount: Number(data.deletedImagesCount ?? 0),
+  };
+}
+
+export async function cleanupAdminProducts(
+  baseUrl: string,
+  statuses: Array<'draft' | 'archived'>,
+  adminKey?: string,
+): Promise<{ deletedCount: number; deletedImagesCount: number; deletedIds: string[] }> {
+  const data = await requestJson<{
+    deletedCount: number;
+    deletedImagesCount: number;
+    deletedIds: string[];
+  }>(
+    baseUrl,
+    '/api/admin/products/cleanup',
+    {
+      method: 'POST',
+      body: JSON.stringify({ statuses }),
+    },
+    adminKey,
+  );
+  return {
+    deletedCount: Number(data.deletedCount ?? 0),
+    deletedImagesCount: Number(data.deletedImagesCount ?? 0),
+    deletedIds: Array.isArray(data.deletedIds) ? data.deletedIds : [],
+  };
 }
 
 export async function fetchAdminOrders(baseUrl: string, adminKey?: string): Promise<Order[]> {

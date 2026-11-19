@@ -240,7 +240,7 @@ export const INITIAL_ORDERS: Order[] = [
     customerName: 'Zarina Rakhimova',
     phone: '+998 93 812 00 41',
     deliveryMethod: 'pickup',
-    address: 'Tashkent City Mall, 2nd Floor Boutique',
+    address: 'Шайхантахурский р-н, рядом с онкологической больницей',
     paymentProvider: 'Click',
     status: 'shipped',
     totalUzs: 365000,

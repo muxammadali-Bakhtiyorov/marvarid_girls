@@ -29,12 +29,15 @@ import type {
 import {
   AdminAuthError,
   CONFIGURED_API_URL,
+  cleanupAdminProducts,
   createAdminPromo,
   createOrderApi,
+  deleteAdminProduct,
   fetchActivePromos,
   fetchAdminOrders,
   fetchAdminProducts,
   fetchAdminPromos,
+  fetchOrderStatusApi,
   fetchPublishedProducts,
   probeSameOriginProducts,
   toggleAdminPromo,
@@ -518,6 +521,53 @@ export default function App() {
     showToast(t.toasts.draftAdded(product.title));
   };
 
+  const handleDeleteProduct = async (productId: string) => {
+    if (apiBaseUrl !== null) {
+      try {
+        const res = await deleteAdminProduct(apiBaseUrl, productId, adminKey);
+        setProducts((prev) => prev.filter((p) => p.id !== productId));
+        setCart((prev) => prev.filter((item) => item.productId !== productId));
+        showToast(t.toasts.productDeleted(res.deletedImagesCount));
+      } catch (err) {
+        showToast(
+          t.toasts.syncError(err instanceof Error ? err.message : 'Delete failed'),
+          'error',
+        );
+      }
+      return;
+    }
+
+    setProducts((prev) => prev.filter((p) => p.id !== productId));
+    setCart((prev) => prev.filter((item) => item.productId !== productId));
+    showToast(t.toasts.productDeleted(0));
+  };
+
+  const handleCleanupProducts = async (statuses: Array<'draft' | 'archived'>) => {
+    if (apiBaseUrl !== null) {
+      try {
+        const res = await cleanupAdminProducts(apiBaseUrl, statuses, adminKey);
+        const deletedSet = new Set(res.deletedIds);
+        setProducts((prev) => prev.filter((p) => !deletedSet.has(p.id)));
+        setCart((prev) => prev.filter((item) => !deletedSet.has(item.productId)));
+        showToast(t.toasts.cleanupDeleted(res.deletedCount, res.deletedImagesCount));
+      } catch (err) {
+        showToast(
+          t.toasts.syncError(err instanceof Error ? err.message : 'Cleanup failed'),
+          'error',
+        );
+      }
+      return;
+    }
+
+    const targets = products.filter((p) =>
+      statuses.includes(p.status as 'draft' | 'archived'),
+    );
+    const deletedSet = new Set(targets.map((p) => p.id));
+    setProducts((prev) => prev.filter((p) => !deletedSet.has(p.id)));
+    setCart((prev) => prev.filter((item) => !deletedSet.has(item.productId)));
+    showToast(t.toasts.cleanupDeleted(targets.length, 0));
+  };
+
   const handleUpdateOrderStatus = async (orderId: string, status: OrderStatus) => {
     const previous = orders.find((o) => o.id === orderId);
     setOrders((prev) =>
@@ -659,6 +709,8 @@ export default function App() {
               void handleAdjustStock(id, size, delta);
             }}
             onAddTelegramDraft={handleAddTelegramDraft}
+            onDeleteProduct={handleDeleteProduct}
+            onCleanupProducts={handleCleanupProducts}
             onUpdateOrderStatus={(id, status) => {
               void handleUpdateOrderStatus(id, status);
             }}
@@ -693,6 +745,17 @@ export default function App() {
         onClose={() => setIsBagOpen(false)}
         onUpdateQty={handleUpdateQty}
         onRemoveItem={handleRemoveItem}
+        onCheckOrderStatus={
+          apiBaseUrl !== null
+            ? async (orderId: string) => {
+                const updated = await fetchOrderStatusApi(apiBaseUrl, orderId);
+                setOrders((prev) =>
+                  prev.map((o) => (o.id === orderId ? { ...o, status: updated.status } : o)),
+                );
+                return updated;
+              }
+            : undefined
+        }
         onPlaceOrder={handlePlaceOrder}
       />
 

@@ -1,4 +1,5 @@
-import { ShoppingBag } from 'lucide-react';
+import { useState } from 'react';
+import { Menu, ShieldCheck, ShoppingBag, X } from 'lucide-react';
 import { TRANSLATIONS, type Language } from '../i18n/translations';
 import type { CategoryFilter } from '../types/store';
 
@@ -33,6 +34,7 @@ export function Navbar({
   onOpenBag,
 }: NavbarProps) {
   const t = TRANSLATIONS[lang];
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   const categoryLabel = (cat: CategoryFilter): string => {
     switch (cat) {
@@ -51,19 +53,32 @@ export function Navbar({
     }
   };
 
+  const handleMobileSelectCategory = (cat: CategoryFilter) => {
+    setMobileMenuOpen(false);
+    onNavigateStorefront(cat);
+  };
+
+  const handleMobileAdmin = () => {
+    setMobileMenuOpen(false);
+    onNavigateAdmin();
+  };
+
   return (
     <header className="sticky top-0 z-40 bg-white/95 backdrop-blur-md border-b border-zinc-200">
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-4 lg:gap-8">
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-3 lg:gap-8">
         {/* Zone 1: Single-line brand wordmark */}
         <button
           type="button"
-          onClick={() => onNavigateStorefront('All')}
+          onClick={() => {
+            setMobileMenuOpen(false);
+            onNavigateStorefront('All');
+          }}
           className="font-display text-lg sm:text-xl font-extrabold tracking-tight text-zinc-900 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-600 rounded"
         >
           Marvarid <span className="text-rose-600">Girls</span>
         </button>
 
-        {/* Zone 2: Clean single-line typography navigation links */}
+        {/* Zone 2: Desktop single-line typography navigation links */}
         <nav
           aria-label="Primary Navigation"
           className="hidden lg:flex items-center gap-5 text-sm font-medium"
@@ -104,12 +119,12 @@ export function Navbar({
           </button>
         </nav>
 
-        {/* Zone 3: Language Switcher + Primary Bag Action */}
-        <div className="flex items-center gap-2.5 sm:gap-3 shrink-0">
+        {/* Zone 3: Desktop Language Switcher + Primary Bag Action + Mobile Menu Toggle */}
+        <div className="flex items-center gap-2 sm:gap-3 shrink-0">
           <div
             role="group"
             aria-label="Language selector"
-            className="inline-flex items-center p-0.5 bg-zinc-100 rounded-lg border border-zinc-200"
+            className="hidden lg:inline-flex items-center p-0.5 bg-zinc-100 rounded-lg border border-zinc-200"
           >
             {LANGUAGES.map((item) => {
               const active = lang === item.code;
@@ -132,19 +147,12 @@ export function Navbar({
 
           <button
             type="button"
-            onClick={onNavigateAdmin}
-            className={`lg:hidden text-xs sm:text-sm font-semibold whitespace-nowrap shrink-0 py-2 px-1.5 cursor-pointer ${
-              activeRoute === 'admin' ? 'text-rose-600' : 'text-zinc-700'
-            }`}
-          >
-            {t.nav.admin}
-          </button>
-
-          <button
-            type="button"
-            onClick={onOpenBag}
+            onClick={() => {
+              setMobileMenuOpen(false);
+              onOpenBag();
+            }}
             aria-label={`${t.nav.bag} (${bagCount})`}
-            className="inline-flex items-center gap-2 px-3.5 sm:px-4 py-2 min-h-[40px] rounded-lg bg-zinc-900 hover:bg-rose-600 text-white text-sm font-semibold whitespace-nowrap shrink-0 transition-colors duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-600 focus-visible:ring-offset-2"
+            className="inline-flex items-center gap-2 px-3 sm:px-4 py-2 min-h-[40px] rounded-lg bg-zinc-900 hover:bg-rose-600 text-white text-sm font-semibold whitespace-nowrap shrink-0 transition-colors duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-600 focus-visible:ring-offset-2"
           >
             <ShoppingBag className="w-4 h-4" strokeWidth={2} />
             <span className="hidden sm:inline">{t.nav.bag}</span>
@@ -152,8 +160,98 @@ export function Navbar({
               {bagCount}
             </span>
           </button>
+
+          <button
+            type="button"
+            onClick={() => setMobileMenuOpen((prev) => !prev)}
+            aria-expanded={mobileMenuOpen}
+            aria-label={mobileMenuOpen ? t.nav.closeMenu : t.nav.menu}
+            className="lg:hidden inline-flex items-center justify-center w-10 h-10 rounded-lg border border-zinc-200 bg-white hover:border-zinc-900 text-zinc-800 transition-colors cursor-pointer"
+          >
+            {mobileMenuOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
+          </button>
         </div>
       </div>
+
+      {/* Mobile Slide-down Menu Drawer */}
+      {mobileMenuOpen && (
+        <div className="lg:hidden border-t border-zinc-200 bg-white px-4 py-4 space-y-4 shadow-lg">
+          <div className="space-y-2">
+            <div className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
+              {t.nav.categoriesHeading}
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              {NAV_CATEGORIES.map((category) => {
+                const isSelected = activeRoute !== 'admin' && activeCategory === category;
+                return (
+                  <button
+                    key={category}
+                    type="button"
+                    onClick={() => handleMobileSelectCategory(category)}
+                    className={`px-3.5 py-2.5 min-h-[42px] rounded-xl text-sm font-medium text-left transition-colors cursor-pointer ${
+                      isSelected
+                        ? category === 'Sale'
+                          ? 'bg-rose-600 text-white font-semibold'
+                          : 'bg-zinc-900 text-white font-semibold'
+                        : category === 'Sale'
+                        ? 'bg-rose-50 text-rose-700 hover:bg-rose-100'
+                        : 'bg-zinc-100 text-zinc-800 hover:bg-zinc-200'
+                    }`}
+                  >
+                    {categoryLabel(category)}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="pt-3 border-t border-zinc-100 flex flex-col gap-3">
+            <button
+              type="button"
+              onClick={handleMobileAdmin}
+              className={`w-full flex items-center justify-between px-3.5 py-2.5 min-h-[44px] rounded-xl text-sm font-semibold border transition-colors cursor-pointer ${
+                activeRoute === 'admin'
+                  ? 'border-rose-600 bg-rose-50 text-rose-700'
+                  : 'border-zinc-200 bg-zinc-50 text-zinc-900 hover:border-zinc-400'
+              }`}
+            >
+              <span className="inline-flex items-center gap-2">
+                <ShieldCheck className="w-4 h-4 text-rose-600" />
+                <span>{t.footer.adminLink}</span>
+              </span>
+              <span className="text-xs text-zinc-400">→</span>
+            </button>
+
+            <div className="flex items-center justify-between gap-3">
+              <span className="text-xs font-semibold text-zinc-500">{t.nav.language}</span>
+              <div
+                role="group"
+                aria-label="Mobile language selector"
+                className="grid grid-cols-3 gap-1 p-1 bg-zinc-100 rounded-xl border border-zinc-200 flex-1 max-w-[210px]"
+              >
+                {LANGUAGES.map((item) => {
+                  const active = lang === item.code;
+                  return (
+                    <button
+                      key={item.code}
+                      type="button"
+                      onClick={() => onChangeLang(item.code)}
+                      className={`py-1.5 text-xs font-semibold rounded-lg transition-colors cursor-pointer ${
+                        active
+                          ? 'bg-white text-zinc-950 shadow-xs'
+                          : 'text-zinc-500 hover:text-zinc-900'
+                      }`}
+                    >
+                      {item.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </header>
   );
 }
+

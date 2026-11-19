@@ -1,5 +1,6 @@
 import { TRANSLATIONS, type Language } from '../i18n/translations';
 import type { AgeSizeKey, CategoryFilter } from '../types/store';
+import { PaymentLogoStrip } from './PaymentBadges';
 
 interface FooterProps {
   lang: Language;
@@ -48,8 +49,8 @@ export function Footer({
             <p className="text-xs text-zinc-600 leading-relaxed">
               {t.footer.tagline}
             </p>
-            <div className="text-xs font-medium text-zinc-500 pt-1">
-              Click · Payme · Uzum
+            <div className="pt-1">
+              <PaymentLogoStrip size="sm" />
             </div>
           </div>
 

@@ -17,6 +17,10 @@ export interface TranslationBundle {
     sale: string;
     admin: string;
     bag: string;
+    menu: string;
+    closeMenu: string;
+    language: string;
+    categoriesHeading: string;
   };
   hero: {
     kickerLeft: string;
@@ -32,6 +36,7 @@ export interface TranslationBundle {
     searchAria: string;
     clearSearch: string;
     filterByAge: string;
+    filterByCategory: string;
     allAges: string;
     stylesAvailable: (count: number) => string;
     resetFilters: string;
@@ -110,9 +115,11 @@ export interface TranslationBundle {
     promoInvalid: string;
     fastCheckout: string;
     courierTitle: string;
+    courierSub: string;
     pickupTitle: string;
     pickupSub: string;
     pickupAddress: string;
+    pickupLandmarkHint: string;
     fullNameLabel: string;
     fullNamePlaceholder: string;
     phoneLabel: string;
@@ -122,8 +129,15 @@ export interface TranslationBundle {
     subtotal: string;
     promoRow: (code: string) => string;
     deliveryRow: string;
+    deliveryYandexRate: string;
     free: string;
     payWith: (total: string, provider: string) => string;
+    openPaymentApp: (provider: string) => string;
+    checkPaymentStatus: string;
+    checkingStatus: string;
+    paymentStatusPaid: string;
+    paymentStatusPending: string;
+    paymentPendingHint: (provider: string) => string;
     paymentSubtitles: {
       Click: string;
       Payme: string;
@@ -200,6 +214,15 @@ export interface TranslationBundle {
     adminKeyPlaceholder: string;
     adminKeySubmit: string;
     adminKeyInvalid: string;
+    deleteBtn: string;
+    confirmDeleteBtn: string;
+    cancelBtn: string;
+    deletingBtn: string;
+    cleanupDraftsBtn: (count: number) => string;
+    cleanupArchivedBtn: (count: number) => string;
+    cleanupConfirmText: (count: number) => string;
+    cleanupConfirmBtn: string;
+    cleanupStorageHint: string;
   };
   footer: {
     tagline: string;
@@ -223,6 +246,8 @@ export interface TranslationBundle {
     promoActivated: (code: string) => string;
     syncError: (msg: string) => string;
     synced: string;
+    productDeleted: (imagesCount: number) => string;
+    cleanupDeleted: (productsCount: number, imagesCount: number) => string;
   };
   products: Record<string, ProductTranslation>;
   promoDescriptions: Record<string, string>;
@@ -239,10 +264,14 @@ export const TRANSLATIONS: Record<Language, TranslationBundle> = {
       sale: 'Скидки',
       admin: 'Админ',
       bag: 'Корзина',
+      menu: 'Меню',
+      closeMenu: 'Закрыть меню',
+      language: 'Язык',
+      categoriesHeading: 'Разделы каталога',
     },
     hero: {
       kickerLeft: 'Возраст 8–16 лет',
-      kickerRight: 'Доставка по Ташкенту и всему Узбекистану',
+      kickerRight: 'Ташкент · Шайхантахурский р-н',
       headline: 'Яркая и удобная одежда на каждый день для девочек 8–16 лет.',
       subtitle:
         'Мягкие хлопковые худи, плиссированные платья для школы и свободные джинсы карго с точной посадкой по возрасту и росту.',
@@ -256,6 +285,7 @@ export const TRANSLATIONS: Record<Language, TranslationBundle> = {
       searchAria: 'Поиск по каталогу одежды',
       clearSearch: 'Очистить поиск',
       filterByAge: 'Возраст:',
+      filterByCategory: 'Категория:',
       allAges: 'Все возрасты',
       stylesAvailable: (count) => `Доступно моделей: ${count}`,
       resetFilters: 'Сбросить фильтры',
@@ -273,15 +303,15 @@ export const TRANSLATIONS: Record<Language, TranslationBundle> = {
         'Опубликованных товаров пока нет. Загрузите фото в Telegram-бот и переключите статус на «Опубликован» в Админ-панели.',
     },
     promises: {
-      deliveryTitle: 'Доставка по Ташкенту в день заказа',
+      deliveryTitle: 'Яндекс Доставка и самовывоз',
       deliveryDesc:
-        'Курьерская доставка до двери за 25 000 сум или бесплатный самовывоз из бутика в Tashkent City Mall.',
+        'Отправляем заказы через Яндекс по Ташкенту или бесплатно выдаём при самовывозе в Шайхантахурском р-не, рядом с онкологической больницей.',
       swapTitle: 'Лёгкий обмен размера за 14 дней',
       swapDesc:
         'Ребёнок быстро растёт? Обменяйте неношеную вещь с бирками на размер больше или меньше в течение 14 дней.',
-      payTitle: 'Оплата через Click, Payme или Uzum',
+      payTitle: 'Оплата через Payme, Click и Uzum',
       payDesc:
-        'Быстрое оформление заказа привычными способами оплаты в Узбекистане и натуральные дышащие ткани.',
+        'Быстрая оплата привычными сервисами Узбекистана и натуральные дышащие ткани на каждый день.',
     },
     pdp: {
       backToCatalog: 'Назад в каталог',
@@ -297,9 +327,9 @@ export const TRANSLATIONS: Record<Language, TranslationBundle> = {
       sizeOutOfStock: 'Нет в наличии',
       outOfStockShort: 'Нет в наличии',
       fabricCareTitle: 'Ткань и уход',
-      deliveryPickupTitle: 'Доставка и самовывоз',
+      deliveryPickupTitle: 'Яндекс Доставка и самовывоз',
       deliveryPickupDesc:
-        'Доставка курьером по Ташкенту в день заказа (25 000 сум) или бесплатная примерка и самовывоз в Tashkent City Mall.',
+        'Отправка осуществляется с помощью Яндекс (по тарифу сервиса). Самовывоз: Шайхантахурский район, рядом с онкологической больницей.',
       relatedTitle: 'Вам также может понравиться',
       defaultDescription: 'Удобная повседневная модель для девочек 8–16 лет с точной посадкой по возрасту и росту.',
       defaultFabric: 'Натуральный дышащий хлопок',
@@ -316,7 +346,8 @@ export const TRANSLATIONS: Record<Language, TranslationBundle> = {
       colChest: 'Грудь',
       colWaist: 'Талия',
       colHips: 'Бёдра',
-      footerNote: 'Бесплатный обмен размера в течение 14 дней в Tashkent City Mall или курьером.',
+      footerNote:
+        'Бесплатный обмен размера в течение 14 дней: Шайхантахурский р-н, рядом с онкологической больницей.',
       close: 'Закрыть',
     },
     ageLabels: {
@@ -347,25 +378,35 @@ export const TRANSLATIONS: Record<Language, TranslationBundle> = {
       remove: 'Удалить',
       promoInvalid: 'Код не найден или отключён. Попробуйте SCHOOL15 или MARVARID50.',
       fastCheckout: 'Быстрое оформление',
-      courierTitle: 'Курьер по Ташкенту',
+      courierTitle: 'Яндекс Доставка',
+      courierSub: 'По тарифу Яндекс',
       pickupTitle: 'Самовывоз',
-      pickupSub: 'Бесплатно · City Mall',
-      pickupAddress: 'Tashkent City Mall, 2-й этаж, бутик Marvarid Girls',
+      pickupSub: 'Бесплатно · Шайхантахур',
+      pickupAddress: 'Шайхантахурский р-н, рядом с онкологической больницей',
+      pickupLandmarkHint: 'Адрес самовывоза: г. Ташкент, Шайхантахурский район, рядом с онкологической больницей.',
       fullNameLabel: 'Имя и фамилия',
       fullNamePlaceholder: 'Нилуфар Каримова',
       phoneLabel: 'Номер телефона (+998)',
-      addressLabel: 'Адрес доставки',
-      addressPlaceholder: 'Район, улица, дом / квартира',
-      paymentMethodLabel: 'Способ оплаты',
+      addressLabel: 'Адрес для Яндекс Доставки',
+      addressPlaceholder: 'Район, улица, ориентир / квартира',
+      paymentMethodLabel: 'Способ оплаты (Payme / Click / Uzum)',
       subtotal: 'Товары',
       promoRow: (code) => `Скидка (${code})`,
       deliveryRow: 'Доставка',
+      deliveryYandexRate: 'Яндекс (по тарифу)',
       free: 'Бесплатно',
-      payWith: (total, provider) => `Оплатить ${total} через ${provider}`,
+      payWith: (total, provider) => `Оформить и оплатить ${total} · ${provider}`,
+      openPaymentApp: (provider) => `Перейти к оплате в ${provider}`,
+      checkPaymentStatus: 'Проверить статус оплаты',
+      checkingStatus: 'Проверяем...',
+      paymentStatusPaid: 'Оплачено',
+      paymentStatusPending: 'Ожидает оплаты',
+      paymentPendingHint: (provider) =>
+        `Заказ сохранён для оплаты через ${provider}. Менеджер свяжется с вами для подтверждения и отправки.`,
       paymentSubtitles: {
         Click: 'Uzcard / Humo',
-        Payme: 'Мгновенно',
-        Uzum: 'Uzum Pay',
+        Payme: 'Paycom касса',
+        Uzum: 'Uzum Bank',
       },
       submittingOrder: 'Оформляем заказ...',
     },
@@ -438,6 +479,16 @@ export const TRANSLATIONS: Record<Language, TranslationBundle> = {
       adminKeyPlaceholder: 'ADMIN_API_KEY',
       adminKeySubmit: 'Войти в админку',
       adminKeyInvalid: 'Неверный ключ администратора.',
+      deleteBtn: 'Удалить',
+      confirmDeleteBtn: 'Точно удалить?',
+      cancelBtn: 'Отмена',
+      deletingBtn: 'Удаление...',
+      cleanupDraftsBtn: (count) => `Удалить все черновики (${count})`,
+      cleanupArchivedBtn: (count) => `Очистить архив (${count})`,
+      cleanupConfirmText: (count) =>
+        `Удалить безвозвратно ${count} поз. из базы и их фото из хранилища R2?`,
+      cleanupConfirmBtn: 'Да, удалить навсегда',
+      cleanupStorageHint: 'Освобождает место в Supabase и Cloudflare R2',
     },
     footer: {
       tagline: 'Стильная и удобная одежда на каждый день для девочек 8–16 лет по всему Узбекистану.',
@@ -446,9 +497,9 @@ export const TRANSLATIONS: Record<Language, TranslationBundle> = {
       support: 'Магазин и помощь',
       sizeGuideLink: 'Таблица размеров и роста',
       adminLink: 'Админ-панель магазина',
-      storeLocation: 'Tashkent City Mall, 2-й этаж',
+      storeLocation: 'Шайхантахурский р-н, рядом с онкологической больницей',
       copyright: '© 2026 Marvarid Girls Узбекистан',
-      bottomPromise: 'Доставка по Ташкенту в день заказа · Обмен 14 дней',
+      bottomPromise: 'Яндекс Доставка · Самовывоз: Шайхантахурский р-н',
     },
     toasts: {
       outOfStock: (size) => `Размера ${size} сейчас нет в наличии.`,
@@ -461,6 +512,12 @@ export const TRANSLATIONS: Record<Language, TranslationBundle> = {
       promoActivated: (code) => `Промокод ${code} активирован`,
       syncError: (msg) => `Ошибка сервера: ${msg}`,
       synced: 'Данные обновлены из базы',
+      productDeleted: (imagesCount) =>
+        imagesCount > 0
+          ? `Товар удалён из базы и очищено фото в R2: ${imagesCount} шт.`
+          : 'Товар полностью удалён',
+      cleanupDeleted: (productsCount, imagesCount) =>
+        `Удалено товаров: ${productsCount}, очищено фото в R2: ${imagesCount}`,
     },
     products: {
       'prod-101': {
@@ -536,10 +593,14 @@ export const TRANSLATIONS: Record<Language, TranslationBundle> = {
       sale: 'Chegirma',
       admin: 'Admin',
       bag: 'Savat',
+      menu: 'Menyu',
+      closeMenu: 'Menyuni yopish',
+      language: 'Til',
+      categoriesHeading: 'Katalog bo‘limlari',
     },
     hero: {
       kickerLeft: '8–16 yoshli qizlar uchun',
-      kickerRight: 'Toshkent va butun O‘zbekiston bo‘ylab yetkazib berish',
+      kickerRight: 'Toshkent · Shayxontohur tumani',
       headline: '8–16 yoshli qizlar uchun yorqin va qulay kundalik liboslar.',
       subtitle:
         'Yumshoq paxtali xudi to‘plamlar, maktab uchun plisseli ko‘ylaklar va bo‘yga mos keng jinsilar.',
@@ -553,6 +614,7 @@ export const TRANSLATIONS: Record<Language, TranslationBundle> = {
       searchAria: 'Kiyimlar katalogidan qidirish',
       clearSearch: 'Qidiruvni tozalash',
       filterByAge: 'Yosh bo‘yicha:',
+      filterByCategory: 'Kategoriya:',
       allAges: 'Barcha yoshlar',
       stylesAvailable: (count) => `${count} ta model mavjud`,
       resetFilters: 'Filterni tozalash',
@@ -570,15 +632,15 @@ export const TRANSLATIONS: Record<Language, TranslationBundle> = {
         'Hozircha sotuvda faol mahsulot yo‘q. Telegram botga rasm yuboring va Admin panelda holatini «Sotuvda»ga o‘zgartiring.',
     },
     promises: {
-      deliveryTitle: 'Toshkent bo‘ylab shu kuni yetkazish',
+      deliveryTitle: 'Yandex Delivery va olib ketish',
       deliveryDesc:
-        'Eshikkacha kuryer orqali 25 000 so‘mga yetkazib berish yoki Tashkent City Mall do‘konidan bepul olib ketish.',
+        'Buyurtmalarni Toshkent bo‘ylab Yandex orqali yuboramiz yoki Shayxontohur tumani, Onkologiya shifoxonasi yonidan bepul olib ketishingiz mumkin.',
       swapTitle: '14 kun ichida oson almashtirish',
       swapDesc:
-        'Qizingiz tez o‘syaptimi? Kiyilmagan va yorliqli kiyimni 14 kun ichida boshqa o‘lchamga bepul almashtiring.',
-      payTitle: 'Click, Payme yoki Uzum orqali to‘lov',
+        'Qizingiz tez o‘syaptimi? Kiyilmagan va yorliqli kiyimni 14 kun ichida boshqa o‘lchamga almashtirib beramiz.',
+      payTitle: 'Payme, Click va Uzum orqali to‘lov',
       payDesc:
-        'O‘zbekistonda qulay va tezkor to‘lov usullari hamda nafas oladigan tabiiy paxta matolar.',
+        'O‘zbekistondagi qulay to‘lov ilovalari orqali tezkor to‘lov hamda nafas oladigan tabiiy paxta matolar.',
     },
     pdp: {
       backToCatalog: 'Katalogga qaytish',
@@ -594,9 +656,9 @@ export const TRANSLATIONS: Record<Language, TranslationBundle> = {
       sizeOutOfStock: 'O‘lcham tugagan',
       outOfStockShort: 'Tugagan',
       fabricCareTitle: 'Mato va parvarish',
-      deliveryPickupTitle: 'Yetkazib berish va olib ketish',
+      deliveryPickupTitle: 'Yandex Delivery va olib ketish',
       deliveryPickupDesc:
-        'Toshkent bo‘ylab shu kuni kuryer (25 000 so‘m) yoki Tashkent City Mall butikida bepul kiyib ko‘rib olish.',
+        'Yetkazib berish Yandex orqali (xizmat tarifi bo‘yicha). Olib ketish manzili: Shayxontohur tumani, Onkologiya shifoxonasi yonida.',
       relatedTitle: 'Sizga yoqishi mumkin bo‘lgan modellar',
       defaultDescription: '8–16 yoshli qizlar uchun bo‘y va yoshga mos qulay kundalik model.',
       defaultFabric: 'Tabiiy nafas oladigan paxta mato',
@@ -613,7 +675,7 @@ export const TRANSLATIONS: Record<Language, TranslationBundle> = {
       colChest: 'Ko‘krak',
       colWaist: 'Bel',
       colHips: 'Son',
-      footerNote: 'Tashkent City Mall yoki kuryer orqali 14 kun ichida bepul almashtirish.',
+      footerNote: '14 kun ichida bepul almashtirish: Shayxontohur tumani, Onkologiya shifoxonasi yonida.',
       close: 'Yopish',
     },
     ageLabels: {
@@ -644,25 +706,35 @@ export const TRANSLATIONS: Record<Language, TranslationBundle> = {
       remove: 'O‘chirish',
       promoInvalid: 'Kod topilmadi yoki faol emas. SCHOOL15 yoki MARVARID50 ni kiriting.',
       fastCheckout: 'Tezkor rasmiylashtirish',
-      courierTitle: 'Toshkent kuryeri',
+      courierTitle: 'Yandex Delivery',
+      courierSub: 'Yandex tarifi bo‘yicha',
       pickupTitle: 'Olib ketish',
-      pickupSub: 'Bepul · City Mall',
-      pickupAddress: 'Tashkent City Mall, 2-qavat, Marvarid Girls do‘koni',
+      pickupSub: 'Bepul · Shayxontohur',
+      pickupAddress: 'Shayxontohur tumani, Onkologiya shifoxonasi yonida',
+      pickupLandmarkHint: 'Olib ketish manzili: Toshkent sh., Shayxontohur tumani, Onkologiya shifoxonasi yonida.',
       fullNameLabel: 'Ism va familiya',
       fullNamePlaceholder: 'Nilufar Karimova',
       phoneLabel: 'Telefon raqam (+998)',
-      addressLabel: 'Yetkazish manzili',
-      addressPlaceholder: 'Tuman, ko‘cha, uy / xonadon',
-      paymentMethodLabel: 'To‘lov usuli',
+      addressLabel: 'Yandex yetkazib berish manzili',
+      addressPlaceholder: 'Tuman, ko‘cha, mo‘ljal / xonadon',
+      paymentMethodLabel: 'To‘lov usuli (Payme / Click / Uzum)',
       subtotal: 'Mahsulotlar',
       promoRow: (code) => `Chegirma (${code})`,
       deliveryRow: 'Yetkazib berish',
+      deliveryYandexRate: 'Yandex tarifi bo‘yicha',
       free: 'Bepul',
-      payWith: (total, provider) => `${provider} orqali ${total} to‘lash`,
+      payWith: (total, provider) => `Tasdiqlash va to‘lash ${total} · ${provider}`,
+      openPaymentApp: (provider) => `${provider} orqali to‘lash`,
+      checkPaymentStatus: 'To‘lov holatini tekshirish',
+      checkingStatus: 'Tekshirilmoqda...',
+      paymentStatusPaid: 'To‘langan',
+      paymentStatusPending: 'To‘lov kutilmoqda',
+      paymentPendingHint: (provider) =>
+        `Buyurtma ${provider} orqali to‘lash uchun saqlandi. Operator tasdiqlash uchun siz bilan bog‘lanadi.`,
       paymentSubtitles: {
         Click: 'Uzcard / Humo',
-        Payme: 'Tezkor to‘lov',
-        Uzum: 'Uzum Pay',
+        Payme: 'Paycom kassa',
+        Uzum: 'Uzum Bank',
       },
       submittingOrder: 'Buyurtma yuborilmoqda...',
     },
@@ -735,6 +807,16 @@ export const TRANSLATIONS: Record<Language, TranslationBundle> = {
       adminKeyPlaceholder: 'ADMIN_API_KEY',
       adminKeySubmit: 'Kirish',
       adminKeyInvalid: 'Admin kaliti noto‘g‘ri.',
+      deleteBtn: 'O‘chirish',
+      confirmDeleteBtn: 'Rostdan o‘chirilsinmi?',
+      cancelBtn: 'Bekor qilish',
+      deletingBtn: 'O‘chirilmoqda...',
+      cleanupDraftsBtn: (count) => `Barcha qoralamalarni o‘chirish (${count})`,
+      cleanupArchivedBtn: (count) => `Arxivni tozalash (${count})`,
+      cleanupConfirmText: (count) =>
+        `${count} ta mahsulot va ularning R2 xotiradagi rasmlari butunlay o‘chirilsinmi?`,
+      cleanupConfirmBtn: 'Ha, butunlay o‘chirish',
+      cleanupStorageHint: 'Supabase va Cloudflare R2 xotirasini bo‘shatadi',
     },
     footer: {
       tagline: 'O‘zbekiston bo‘ylab 8–16 yoshli qizlar uchun zamonaviy va qulay kundalik kiyimlar.',
@@ -743,9 +825,9 @@ export const TRANSLATIONS: Record<Language, TranslationBundle> = {
       support: 'Do‘kon va yordam',
       sizeGuideLink: 'Yosh va bo‘y jadvali',
       adminLink: 'Admin boshqaruv paneli',
-      storeLocation: 'Tashkent City Mall, 2-qavat',
+      storeLocation: 'Shayxontohur tumani, Onkologiya shifoxonasi yonida',
       copyright: '© 2026 Marvarid Girls O‘zbekiston',
-      bottomPromise: 'Toshkentda shu kuni yetkazish · 14 kunlik almashtirish',
+      bottomPromise: 'Yandex Delivery · Olib ketish: Shayxontohur tumani',
     },
     toasts: {
       outOfStock: (size) => `${size} o‘lchami sotuvda qolmagan.`,
@@ -758,6 +840,12 @@ export const TRANSLATIONS: Record<Language, TranslationBundle> = {
       promoActivated: (code) => `Promokod ${code} faollashtirildi`,
       syncError: (msg) => `Server xatosi: ${msg}`,
       synced: 'Bazadan ma’lumotlar yangilandi',
+      productDeleted: (imagesCount) =>
+        imagesCount > 0
+          ? `Mahsulot o‘chirildi va R2 dan ${imagesCount} ta rasm tozalandi`
+          : 'Mahsulot butunlay o‘chirildi',
+      cleanupDeleted: (productsCount, imagesCount) =>
+        `O‘chirildi: ${productsCount} ta mahsulot, ${imagesCount} ta R2 rasm`,
     },
     products: {
       'prod-101': {
@@ -833,10 +921,14 @@ export const TRANSLATIONS: Record<Language, TranslationBundle> = {
       sale: 'Sale',
       admin: 'Admin',
       bag: 'Bag',
+      menu: 'Menu',
+      closeMenu: 'Close menu',
+      language: 'Language',
+      categoriesHeading: 'Catalog Sections',
     },
     hero: {
       kickerLeft: 'Ages 8 to 16',
-      kickerRight: 'Tashkent & Nationwide Delivery',
+      kickerRight: 'Tashkent · Shaykhantahur District',
       headline: 'Bright, modern outfits made for growing girls.',
       subtitle:
         'Soft cotton fleece sets, pleated school dresses, and relaxed cargo denim sized by age and height—easy to wear every day.',
@@ -850,6 +942,7 @@ export const TRANSLATIONS: Record<Language, TranslationBundle> = {
       searchAria: 'Search clothing catalog',
       clearSearch: 'Clear search',
       filterByAge: 'Filter by Age:',
+      filterByCategory: 'Category:',
       allAges: 'All Ages',
       stylesAvailable: (count) => `${count} styles available`,
       resetFilters: 'Reset filters',
@@ -867,13 +960,13 @@ export const TRANSLATIONS: Record<Language, TranslationBundle> = {
         'No published outfits yet. Send a product photo to your Telegram bot and switch its status to Published in the Admin Dashboard.',
     },
     promises: {
-      deliveryTitle: 'Same-day Tashkent delivery',
+      deliveryTitle: 'Yandex Delivery & Local Pickup',
       deliveryDesc:
-        'Courier delivery right to your door for 25 000 UZS, or free pickup at our Tashkent City Mall boutique.',
+        'Orders are dispatched via Yandex Delivery across Tashkent, or picked up free in Shaykhantahur district near the Oncology Hospital.',
       swapTitle: '14-day easy size swap',
       swapDesc:
         'Growing fast? Swap any unworn outfit with tags for the next age size up or down within 14 days.',
-      payTitle: 'Pay with Click, Payme, or Uzum',
+      payTitle: 'Pay with Payme, Click, or Uzum',
       payDesc:
         'Fast, familiar Uzbekistan checkout with instant receipt confirmation and breathable cotton-first fabrics.',
     },
@@ -891,9 +984,9 @@ export const TRANSLATIONS: Record<Language, TranslationBundle> = {
       sizeOutOfStock: 'Size Out of Stock',
       outOfStockShort: 'Out of Stock',
       fabricCareTitle: 'Fabric & Care',
-      deliveryPickupTitle: 'Delivery & Pickup',
+      deliveryPickupTitle: 'Yandex Delivery & Pickup',
       deliveryPickupDesc:
-        'Same-day courier across Tashkent (25 000 UZS) or free try-on pickup at Tashkent City Mall.',
+        'Delivered via Yandex Delivery (at Yandex rate). Free pickup: Shaykhantahur district, near the Oncology Hospital.',
       relatedTitle: 'More styles she might love',
       defaultDescription: 'Comfortable everyday outfit sized for girls aged 8–16.',
       defaultFabric: 'Breathable cotton blend',
@@ -910,7 +1003,7 @@ export const TRANSLATIONS: Record<Language, TranslationBundle> = {
       colChest: 'Chest',
       colWaist: 'Waist',
       colHips: 'Hips',
-      footerNote: 'Free 14-day size exchange at Tashkent City Mall or via courier.',
+      footerNote: 'Free 14-day size exchange at our pickup point in Shaykhantahur district, near the Oncology Hospital.',
       close: 'Close',
     },
     ageLabels: {
@@ -941,25 +1034,35 @@ export const TRANSLATIONS: Record<Language, TranslationBundle> = {
       remove: 'Remove',
       promoInvalid: 'Code not found or paused. Try SCHOOL15 or MARVARID50.',
       fastCheckout: 'Fast Checkout',
-      courierTitle: 'Tashkent Courier',
+      courierTitle: 'Yandex Delivery',
+      courierSub: 'Yandex Go rate',
       pickupTitle: 'Store Pickup',
-      pickupSub: 'Free · City Mall',
-      pickupAddress: 'Tashkent City Mall, 2nd Floor Boutique',
+      pickupSub: 'Free · Shaykhantahur',
+      pickupAddress: 'Shaykhantahur district, near the Oncology Hospital',
+      pickupLandmarkHint: 'Pickup address: Tashkent, Shaykhantahur district, near the Oncology Hospital.',
       fullNameLabel: 'Full Name',
       fullNamePlaceholder: 'Nilufar Karimova',
       phoneLabel: 'Phone Number (+998)',
-      addressLabel: 'Delivery Address',
-      addressPlaceholder: 'District, street, house / apt',
-      paymentMethodLabel: 'Payment Method',
+      addressLabel: 'Yandex Delivery Address',
+      addressPlaceholder: 'District, street, landmark / apt',
+      paymentMethodLabel: 'Payment Method (Payme / Click / Uzum)',
       subtotal: 'Subtotal',
       promoRow: (code) => `Promo (${code})`,
       deliveryRow: 'Delivery',
+      deliveryYandexRate: 'Yandex rate',
       free: 'Free',
-      payWith: (total, provider) => `Pay ${total} with ${provider}`,
+      payWith: (total, provider) => `Place Order & Pay ${total} · ${provider}`,
+      openPaymentApp: (provider) => `Pay now with ${provider}`,
+      checkPaymentStatus: 'Refresh payment status',
+      checkingStatus: 'Checking...',
+      paymentStatusPaid: 'Paid',
+      paymentStatusPending: 'Awaiting payment',
+      paymentPendingHint: (provider) =>
+        `Order saved for ${provider} payment. Our manager will confirm and dispatch your order shortly.`,
       paymentSubtitles: {
         Click: 'Uzcard / Humo',
-        Payme: 'Instant card',
-        Uzum: 'Uzum Pay',
+        Payme: 'Paycom checkout',
+        Uzum: 'Uzum Bank',
       },
       submittingOrder: 'Placing order...',
     },
@@ -1032,6 +1135,16 @@ export const TRANSLATIONS: Record<Language, TranslationBundle> = {
       adminKeyPlaceholder: 'ADMIN_API_KEY',
       adminKeySubmit: 'Unlock Admin',
       adminKeyInvalid: 'Invalid admin key.',
+      deleteBtn: 'Delete',
+      confirmDeleteBtn: 'Confirm delete?',
+      cancelBtn: 'Cancel',
+      deletingBtn: 'Deleting...',
+      cleanupDraftsBtn: (count) => `Delete all drafts (${count})`,
+      cleanupArchivedBtn: (count) => `Purge archived (${count})`,
+      cleanupConfirmText: (count) =>
+        `Permanently delete ${count} item(s) from database and remove their photos from R2 storage?`,
+      cleanupConfirmBtn: 'Yes, delete forever',
+      cleanupStorageHint: 'Frees space in Supabase and Cloudflare R2',
     },
     footer: {
       tagline: 'Trendy, comfortable everyday outfits for girls aged 8 to 16 across Uzbekistan.',
@@ -1040,9 +1153,9 @@ export const TRANSLATIONS: Record<Language, TranslationBundle> = {
       support: 'Store & Support',
       sizeGuideLink: 'Age & Height Size Guide',
       adminLink: 'Admin Operations Panel',
-      storeLocation: 'Tashkent City Mall, 2nd Floor',
+      storeLocation: 'Shaykhantahur district, near Oncology Hospital',
       copyright: '© 2026 Marvarid Girls Uzbekistan',
-      bottomPromise: 'Same-day Tashkent courier · 14-day size swap',
+      bottomPromise: 'Yandex Delivery · Pickup: Shaykhantahur district',
     },
     toasts: {
       outOfStock: (size) => `Size ${size} is out of stock.`,
@@ -1055,6 +1168,12 @@ export const TRANSLATIONS: Record<Language, TranslationBundle> = {
       promoActivated: (code) => `Promo code ${code} activated`,
       syncError: (msg) => `Server error: ${msg}`,
       synced: 'Synced from database',
+      productDeleted: (imagesCount) =>
+        imagesCount > 0
+          ? `Deleted product & freed ${imagesCount} R2 photo(s)`
+          : 'Product permanently deleted',
+      cleanupDeleted: (productsCount, imagesCount) =>
+        `Deleted ${productsCount} product(s) & freed ${imagesCount} R2 photo(s)`,
     },
     products: {
       'prod-101': {

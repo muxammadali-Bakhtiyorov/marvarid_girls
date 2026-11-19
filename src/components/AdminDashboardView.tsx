@@ -11,6 +11,7 @@ import {
   Search,
   Send,
   Tag,
+  Trash2,
   Truck,
 } from 'lucide-react';
 import { getLocalizedProductText, TRANSLATIONS, type Language } from '../i18n/translations';
@@ -40,6 +41,8 @@ interface AdminDashboardViewProps {
   onUpdateProductStatus: (productId: string, status: ProductStatus) => void;
   onAdjustStock: (productId: string, size: AgeSizeKey, delta: number) => void;
   onAddTelegramDraft: (product: Product) => void;
+  onDeleteProduct: (productId: string) => Promise<void> | void;
+  onCleanupProducts: (statuses: Array<'draft' | 'archived'>) => Promise<void> | void;
   onUpdateOrderStatus: (orderId: string, status: OrderStatus) => void;
   onCreatePromo: (promo: PromoCode) => void;
   onTogglePromo: (promoId: string) => void;
@@ -64,6 +67,8 @@ export function AdminDashboardView({
   onUpdateProductStatus,
   onAdjustStock,
   onAddTelegramDraft,
+  onDeleteProduct,
+  onCleanupProducts,
   onUpdateOrderStatus,
   onCreatePromo,
   onTogglePromo,
@@ -74,6 +79,11 @@ export function AdminDashboardView({
   const [productSearch, setProductSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<ProductStatus | 'all'>('all');
   const [orderFilter, setOrderFilter] = useState<OrderStatus | 'all'>('all');
+
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [cleanupTarget, setCleanupTarget] = useState<'draft' | 'archived' | null>(null);
+  const [isCleaningUp, setIsCleaningUp] = useState(false);
 
   const [adminKeyInput, setAdminKeyInput] = useState('');
   const [showTgForm, setShowTgForm] = useState(false);
@@ -109,9 +119,32 @@ export function AdminDashboardView({
     const totalOrders = orders.length;
     const aov = paidOrShipped.length > 0 ? Math.round(revenue / paidOrShipped.length) : 0;
     const draftCount = products.filter((p) => p.status === 'draft').length;
+    const archivedCount = products.filter((p) => p.status === 'archived').length;
     const publishedCount = products.filter((p) => p.status === 'published').length;
-    return { revenue, totalOrders, aov, draftCount, publishedCount };
+    return { revenue, totalOrders, aov, draftCount, archivedCount, publishedCount };
   }, [orders, products]);
+
+  const handleConfirmDelete = async (productId: string) => {
+    if (deletingId) return;
+    setDeletingId(productId);
+    try {
+      await onDeleteProduct(productId);
+    } finally {
+      setDeletingId(null);
+      setConfirmDeleteId(null);
+    }
+  };
+
+  const handleConfirmCleanup = async () => {
+    if (!cleanupTarget || isCleaningUp) return;
+    setIsCleaningUp(true);
+    try {
+      await onCleanupProducts([cleanupTarget]);
+    } finally {
+      setIsCleaningUp(false);
+      setCleanupTarget(null);
+    }
+  };
 
   const filteredProducts = useMemo(() => {
     return products.filter((p) => {
@@ -218,36 +251,53 @@ export function AdminDashboardView({
 
   return (
     <div className="bg-zinc-50/50 min-h-[calc(100vh-4rem)]">
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-8">
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-5 sm:py-8 space-y-6 sm:space-y-8">
         {/* Top Bar */}
-        <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
-          <div className="space-y-1">
-            <div className="flex flex-wrap items-center gap-3 text-xs font-medium text-zinc-500">
-              <span>{t.admin.kicker}</span>
-              <span aria-hidden="true">·</span>
-              <span className={isLiveMode ? 'text-emerald-700 font-semibold' : 'text-zinc-500'}>
-                {isLiveMode ? t.admin.syncLiveBadge : t.admin.syncDemoBadge}
-              </span>
+        <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
+          <div className="flex items-start justify-between gap-3">
+            <div className="space-y-1 min-w-0">
+              <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-xs font-medium text-zinc-500">
+                <span>{t.admin.kicker}</span>
+                <span aria-hidden="true">·</span>
+                <span className={isLiveMode ? 'text-emerald-700 font-semibold' : 'text-zinc-500'}>
+                  {isLiveMode ? t.admin.syncLiveBadge : t.admin.syncDemoBadge}
+                </span>
+              </div>
+              <h1 className="font-display text-2xl sm:text-3xl font-bold text-zinc-950 tracking-tight">
+                {t.admin.title}
+              </h1>
             </div>
-            <h1 className="font-display text-2xl sm:text-3xl font-bold text-zinc-950 tracking-tight">
-              {t.admin.title}
-            </h1>
-          </div>
 
-          <div className="flex flex-wrap items-center gap-2 w-full md:w-auto">
             {isLiveMode && onRefreshAdmin && (
               <button
                 type="button"
                 disabled={isSyncing}
                 onClick={onRefreshAdmin}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[38px] rounded-xl border border-zinc-200 bg-white hover:border-zinc-900 text-xs font-semibold text-zinc-800 whitespace-nowrap shrink-0 transition-colors cursor-pointer disabled:opacity-60"
+                aria-label={t.admin.refreshBtn}
+                className="lg:hidden inline-flex items-center justify-center gap-1.5 px-3 py-2 min-h-[38px] rounded-xl border border-zinc-200 bg-white hover:border-zinc-900 text-xs font-semibold text-zinc-800 whitespace-nowrap shrink-0 transition-colors cursor-pointer disabled:opacity-60"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${isSyncing ? 'animate-spin' : ''}`} />
+                <span className="hidden sm:inline">
+                  {isSyncing ? t.admin.syncingBtn : t.admin.refreshBtn}
+                </span>
+              </button>
+            )}
+          </div>
+
+          <div className="flex items-center gap-2 w-full lg:w-auto">
+            {isLiveMode && onRefreshAdmin && (
+              <button
+                type="button"
+                disabled={isSyncing}
+                onClick={onRefreshAdmin}
+                className="hidden lg:inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[38px] rounded-xl border border-zinc-200 bg-white hover:border-zinc-900 text-xs font-semibold text-zinc-800 whitespace-nowrap shrink-0 transition-colors cursor-pointer disabled:opacity-60"
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${isSyncing ? 'animate-spin' : ''}`} />
                 <span>{isSyncing ? t.admin.syncingBtn : t.admin.refreshBtn}</span>
               </button>
             )}
 
-            <div className="flex items-center gap-1 p-1 bg-zinc-200/70 rounded-xl flex-1 md:flex-initial overflow-x-auto no-scrollbar">
+            <div className="grid grid-cols-3 lg:inline-flex items-center gap-1 p-1 bg-zinc-200/70 rounded-xl w-full lg:w-auto">
               {[
                 { id: 'products' as const, label: t.admin.tabProducts(products.length) },
                 { id: 'orders' as const, label: t.admin.tabOrders(orders.length) },
@@ -257,7 +307,7 @@ export function AdminDashboardView({
                   key={tab.id}
                   type="button"
                   onClick={() => setActiveTab(tab.id)}
-                  className={`px-4 py-2 min-h-[38px] rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                  className={`px-2 sm:px-4 py-2 min-h-[38px] rounded-lg text-[11px] sm:text-xs font-semibold text-center truncate transition-colors cursor-pointer ${
                     activeTab === tab.id
                       ? 'bg-white text-zinc-950 shadow-xs'
                       : 'text-zinc-600 hover:text-zinc-950'
@@ -307,49 +357,57 @@ export function AdminDashboardView({
           <>
 
         {/* Analytics Summary Cards */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-          <div className="bg-white border border-zinc-200 rounded-xl p-5 space-y-1">
-            <div className="text-xs font-medium text-zinc-500">{t.admin.revenueLabel}</div>
-            <div className="text-2xl font-bold text-zinc-950 tabular-nums">
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+          <div className="bg-white border border-zinc-200 rounded-xl p-3.5 sm:p-5 space-y-1">
+            <div className="text-[11px] sm:text-xs font-medium text-zinc-500">
+              {t.admin.revenueLabel}
+            </div>
+            <div className="text-base sm:text-2xl font-bold text-zinc-950 tabular-nums leading-tight">
               {formatUZS(analytics.revenue, lang)}
             </div>
-            <div className="text-xs text-zinc-500">{t.admin.revenueSub}</div>
+            <div className="text-[11px] sm:text-xs text-zinc-500">{t.admin.revenueSub}</div>
           </div>
 
-          <div className="bg-white border border-zinc-200 rounded-xl p-5 space-y-1">
-            <div className="text-xs font-medium text-zinc-500">{t.admin.ordersLabel}</div>
-            <div className="text-2xl font-bold text-zinc-950 tabular-nums">
+          <div className="bg-white border border-zinc-200 rounded-xl p-3.5 sm:p-5 space-y-1">
+            <div className="text-[11px] sm:text-xs font-medium text-zinc-500">
+              {t.admin.ordersLabel}
+            </div>
+            <div className="text-base sm:text-2xl font-bold text-zinc-950 tabular-nums leading-tight">
               {analytics.totalOrders}
             </div>
-            <div className="text-xs text-zinc-500">
+            <div className="text-[11px] sm:text-xs text-zinc-500">
               {t.admin.ordersSub(orders.filter((o) => o.status === 'pending').length)}
             </div>
           </div>
 
-          <div className="bg-white border border-zinc-200 rounded-xl p-5 space-y-1">
-            <div className="text-xs font-medium text-zinc-500">{t.admin.aovLabel}</div>
-            <div className="text-2xl font-bold text-zinc-950 tabular-nums">
+          <div className="bg-white border border-zinc-200 rounded-xl p-3.5 sm:p-5 space-y-1">
+            <div className="text-[11px] sm:text-xs font-medium text-zinc-500">
+              {t.admin.aovLabel}
+            </div>
+            <div className="text-base sm:text-2xl font-bold text-zinc-950 tabular-nums leading-tight">
               {formatUZS(analytics.aov, lang)}
             </div>
-            <div className="text-xs text-zinc-500">{t.admin.aovSub}</div>
+            <div className="text-[11px] sm:text-xs text-zinc-500">{t.admin.aovSub}</div>
           </div>
 
-          <div className="bg-white border border-zinc-200 rounded-xl p-5 space-y-1">
-            <div className="text-xs font-medium text-zinc-500">{t.admin.catalogLabel}</div>
-            <div className="text-2xl font-bold text-zinc-950 tabular-nums">
+          <div className="bg-white border border-zinc-200 rounded-xl p-3.5 sm:p-5 space-y-1">
+            <div className="text-[11px] sm:text-xs font-medium text-zinc-500">
+              {t.admin.catalogLabel}
+            </div>
+            <div className="text-base sm:text-2xl font-bold text-zinc-950 tabular-nums leading-tight">
               {t.admin.catalogLive(analytics.publishedCount)}
             </div>
-            <div className="text-xs text-amber-700 font-medium tabular-nums">
+            <div className="text-[11px] sm:text-xs text-amber-700 font-medium tabular-nums">
               {t.admin.catalogDrafts(analytics.draftCount)}
             </div>
           </div>
         </div>
 
-        {/* TAB 1: PRODUCTS TABLE */}
+        {/* TAB 1: PRODUCTS */}
         {activeTab === 'products' && (
           <div className="bg-white border border-zinc-200 rounded-xl overflow-hidden">
-            <div className="p-4 sm:p-5 border-b border-zinc-200 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-              <div className="flex flex-wrap items-center gap-3">
+            <div className="p-4 sm:p-5 border-b border-zinc-200 flex flex-col lg:flex-row lg:items-center justify-between gap-3 sm:gap-4">
+              <div className="flex flex-col sm:flex-row sm:items-center gap-3 w-full lg:w-auto">
                 <div className="relative w-full sm:w-64">
                   <Search className="w-4 h-4 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                   <input
@@ -357,17 +415,17 @@ export function AdminDashboardView({
                     value={productSearch}
                     onChange={(e) => setProductSearch(e.target.value)}
                     placeholder={t.admin.filterProductsPlaceholder}
-                    className="w-full pl-9 pr-3 py-2 rounded-lg border border-zinc-200 text-xs focus:border-zinc-900 focus:outline-none"
+                    className="w-full pl-9 pr-3 py-2.5 sm:py-2 rounded-lg border border-zinc-200 text-xs focus:border-zinc-900 focus:outline-none"
                   />
                 </div>
 
-                <div className="flex items-center gap-1 p-1 bg-zinc-100 rounded-lg overflow-x-auto no-scrollbar">
+                <div className="grid grid-cols-2 sm:inline-flex items-center gap-1 p-1 bg-zinc-100 rounded-lg w-full sm:w-auto">
                   {(['all', 'draft', 'published', 'archived'] as const).map((st) => (
                     <button
                       key={st}
                       type="button"
                       onClick={() => setStatusFilter(st)}
-                      className={`px-3 py-1.5 rounded-md text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                      className={`px-3 py-2 sm:py-1.5 rounded-md text-xs font-medium text-center whitespace-nowrap cursor-pointer transition-colors ${
                         statusFilter === st
                           ? 'bg-white text-zinc-950 shadow-xs'
                           : 'text-zinc-600 hover:text-zinc-950'
@@ -383,13 +441,73 @@ export function AdminDashboardView({
                 <button
                   type="button"
                   onClick={() => setShowTgForm((prev) => !prev)}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-zinc-900 hover:bg-rose-600 text-white text-xs font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+                  className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-4 py-2.5 sm:py-2 rounded-lg bg-zinc-900 hover:bg-rose-600 text-white text-xs font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer"
                 >
                   <Send className="w-3.5 h-3.5" />
                   <span>{t.admin.simulateTelegram}</span>
                 </button>
               )}
             </div>
+
+            {(analytics.draftCount > 0 || analytics.archivedCount > 0) && (
+              <div className="px-4 sm:px-5 py-3 bg-zinc-50/80 border-b border-zinc-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                {cleanupTarget ? (
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 w-full">
+                    <span className="text-xs font-semibold text-rose-700">
+                      {t.admin.cleanupConfirmText(
+                        cleanupTarget === 'draft'
+                          ? analytics.draftCount
+                          : analytics.archivedCount,
+                      )}
+                    </span>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        disabled={isCleaningUp}
+                        onClick={() => void handleConfirmCleanup()}
+                        className="flex-1 sm:flex-initial px-3.5 py-2 rounded-lg bg-rose-600 hover:bg-rose-700 disabled:opacity-60 text-white text-xs font-semibold cursor-pointer"
+                      >
+                        {isCleaningUp ? t.admin.deletingBtn : t.admin.cleanupConfirmBtn}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isCleaningUp}
+                        onClick={() => setCleanupTarget(null)}
+                        className="px-3.5 py-2 rounded-lg border border-zinc-300 bg-white text-zinc-700 hover:border-zinc-900 text-xs font-semibold cursor-pointer"
+                      >
+                        {t.admin.cancelBtn}
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <>
+                    <span className="text-xs text-zinc-500">{t.admin.cleanupStorageHint}</span>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {analytics.draftCount > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setCleanupTarget('draft')}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-semibold transition-colors cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>{t.admin.cleanupDraftsBtn(analytics.draftCount)}</span>
+                        </button>
+                      )}
+                      {analytics.archivedCount > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setCleanupTarget('archived')}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-zinc-300 bg-white hover:border-rose-400 hover:text-rose-700 text-zinc-700 text-xs font-semibold transition-colors cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>{t.admin.cleanupArchivedBtn(analytics.archivedCount)}</span>
+                        </button>
+                      )}
+                    </div>
+                  </>
+                )}
+              </div>
+            )}
 
             {showTgForm && (
               <form
@@ -423,7 +541,172 @@ export function AdminDashboardView({
               </form>
             )}
 
-            <div className="overflow-x-auto">
+            {/* Mobile Products Card List (< md) */}
+            <div className="md:hidden divide-y divide-zinc-200">
+              {filteredProducts.length === 0 ? (
+                <div className="py-10 px-4 text-center text-xs text-zinc-500">
+                  {t.admin.noProductsMatch}
+                </div>
+              ) : (
+                filteredProducts.map((prod) => {
+                  const totalStock = getTotalStock(prod.ageSizes);
+                  const localized = getLocalizedProductText(prod.id, lang, {
+                    title: prod.title,
+                    description: prod.description,
+                    fabric: prod.fabric,
+                    care: prod.care,
+                  });
+                  return (
+                    <div key={`${prod.id}-mobile`} className="p-4 space-y-3.5">
+                      <div className="flex items-start gap-3">
+                        <div className="w-16 aspect-[3/4] rounded-lg overflow-hidden bg-zinc-100 border border-zinc-200 shrink-0">
+                          <SafeImage
+                            src={prod.images[0]}
+                            alt={localized.title}
+                            className="w-full h-full object-cover"
+                          />
+                        </div>
+
+                        <div className="flex-1 min-w-0 space-y-1">
+                          <button
+                            type="button"
+                            onClick={() => onViewProductInStore(prod.id)}
+                            className="text-sm font-semibold text-zinc-950 hover:text-rose-600 text-left line-clamp-2 leading-snug cursor-pointer"
+                          >
+                            {localized.title}
+                          </button>
+
+                          <div className="text-xs text-zinc-500">
+                            {categoryLabel(prod.category)} ·{' '}
+                            <span className="tabular-nums">{t.admin.pcsTotal(totalStock)}</span>
+                          </div>
+
+                          <div className="flex items-center justify-between gap-2 pt-0.5">
+                            <span className="text-sm font-mono font-bold text-zinc-950 tabular-nums">
+                              {formatUZS(prod.priceUzs, lang)}
+                            </span>
+                            <span className="text-[11px] text-zinc-500 truncate">
+                              {prod.source === 'telegram_bot'
+                                ? t.admin.telegramBot
+                                : t.admin.adminManual}
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-2">
+                        {ALL_SIZE_KEYS.map((sz) => {
+                          const qty = prod.ageSizes[sz] ?? 0;
+                          return (
+                            <div
+                              key={`${prod.id}-${sz}-mobile`}
+                              className="flex items-center justify-between border border-zinc-200 rounded-lg px-2.5 py-1.5 bg-zinc-50/70 font-mono text-xs tabular-nums"
+                            >
+                              <span className="text-zinc-600 font-medium">{sz}</span>
+                              <div className="inline-flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => onAdjustStock(prod.id, sz, -1)}
+                                  aria-label={`Decrease ${sz}`}
+                                  className="w-6 h-6 inline-flex items-center justify-center rounded border border-zinc-200 bg-white text-zinc-700 hover:text-rose-600 cursor-pointer"
+                                >
+                                  −
+                                </button>
+                                <span className="font-bold text-zinc-950 w-4 text-center">
+                                  {qty}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => onAdjustStock(prod.id, sz, 1)}
+                                  aria-label={`Increase ${sz}`}
+                                  className="w-6 h-6 inline-flex items-center justify-center rounded border border-zinc-200 bg-white text-zinc-700 hover:text-emerald-700 cursor-pointer"
+                                >
+                                  +
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+
+                      <div className="grid grid-cols-3 gap-1 p-1 bg-zinc-100 rounded-lg">
+                        <button
+                          type="button"
+                          onClick={() => onUpdateProductStatus(prod.id, 'draft')}
+                          className={`inline-flex items-center justify-center gap-1 px-1.5 py-2 rounded-md text-[11px] font-semibold cursor-pointer transition-colors ${
+                            prod.status === 'draft'
+                              ? 'bg-amber-100 text-amber-800'
+                              : 'text-zinc-500 hover:text-zinc-900'
+                          }`}
+                        >
+                          <Clock className="w-3 h-3 shrink-0" />
+                          <span className="truncate">{t.admin.statusDraft}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onUpdateProductStatus(prod.id, 'published')}
+                          className={`inline-flex items-center justify-center gap-1 px-1.5 py-2 rounded-md text-[11px] font-semibold cursor-pointer transition-colors ${
+                            prod.status === 'published'
+                              ? 'bg-emerald-600 text-white'
+                              : 'text-zinc-500 hover:text-zinc-900'
+                          }`}
+                        >
+                          <Eye className="w-3 h-3 shrink-0" />
+                          <span className="truncate">{t.admin.statusPublished}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onUpdateProductStatus(prod.id, 'archived')}
+                          className={`inline-flex items-center justify-center gap-1 px-1.5 py-2 rounded-md text-[11px] font-semibold cursor-pointer transition-colors ${
+                            prod.status === 'archived'
+                              ? 'bg-zinc-800 text-white'
+                              : 'text-zinc-500 hover:text-zinc-900'
+                          }`}
+                        >
+                          <Archive className="w-3 h-3 shrink-0" />
+                          <span className="truncate">{t.admin.statusArchived}</span>
+                        </button>
+                      </div>
+
+                      {confirmDeleteId === prod.id ? (
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            disabled={deletingId === prod.id}
+                            onClick={() => void handleConfirmDelete(prod.id)}
+                            className="flex-1 py-2 px-3 rounded-lg bg-rose-600 hover:bg-rose-700 disabled:opacity-60 text-white text-xs font-semibold cursor-pointer"
+                          >
+                            {deletingId === prod.id
+                              ? t.admin.deletingBtn
+                              : t.admin.confirmDeleteBtn}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={deletingId === prod.id}
+                            onClick={() => setConfirmDeleteId(null)}
+                            className="px-3.5 py-2 rounded-lg border border-zinc-200 text-zinc-700 text-xs font-semibold cursor-pointer"
+                          >
+                            {t.admin.cancelBtn}
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteId(prod.id)}
+                          className="w-full py-2 px-3 rounded-lg border border-zinc-200 hover:border-rose-300 hover:bg-rose-50 hover:text-rose-700 text-zinc-600 text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>{t.admin.deleteBtn}</span>
+                        </button>
+                      )}
+                    </div>
+                  );
+                })
+              )}
+            </div>
+
+            {/* Desktop Products Table (>= md) */}
+            <div className="hidden md:block overflow-x-auto">
               <table className="w-full text-left text-xs">
                 <thead className="bg-zinc-50 border-b border-zinc-200 text-zinc-600 font-semibold">
                   <tr>
@@ -532,43 +815,78 @@ export function AdminDashboardView({
                           </td>
 
                           <td className="py-3.5 px-4 whitespace-nowrap">
-                            <div className="inline-flex items-center gap-1 p-1 bg-zinc-100 rounded-lg">
-                              <button
-                                type="button"
-                                onClick={() => onUpdateProductStatus(prod.id, 'draft')}
-                                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-semibold cursor-pointer transition-colors ${
-                                  prod.status === 'draft'
-                                    ? 'bg-amber-100 text-amber-800'
-                                    : 'text-zinc-500 hover:text-zinc-900'
-                                }`}
-                              >
-                                <Clock className="w-3 h-3" />
-                                <span>{t.admin.statusDraft}</span>
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => onUpdateProductStatus(prod.id, 'published')}
-                                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-semibold cursor-pointer transition-colors ${
-                                  prod.status === 'published'
-                                    ? 'bg-emerald-600 text-white'
-                                    : 'text-zinc-500 hover:text-zinc-900'
-                                }`}
-                              >
-                                <Eye className="w-3 h-3" />
-                                <span>{t.admin.statusPublished}</span>
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => onUpdateProductStatus(prod.id, 'archived')}
-                                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-semibold cursor-pointer transition-colors ${
-                                  prod.status === 'archived'
-                                    ? 'bg-zinc-800 text-white'
-                                    : 'text-zinc-500 hover:text-zinc-900'
-                                }`}
-                              >
-                                <Archive className="w-3 h-3" />
-                                <span>{t.admin.statusArchived}</span>
-                              </button>
+                            <div className="flex items-center gap-2">
+                              <div className="inline-flex items-center gap-1 p-1 bg-zinc-100 rounded-lg">
+                                <button
+                                  type="button"
+                                  onClick={() => onUpdateProductStatus(prod.id, 'draft')}
+                                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-semibold cursor-pointer transition-colors ${
+                                    prod.status === 'draft'
+                                      ? 'bg-amber-100 text-amber-800'
+                                      : 'text-zinc-500 hover:text-zinc-900'
+                                  }`}
+                                >
+                                  <Clock className="w-3 h-3" />
+                                  <span>{t.admin.statusDraft}</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => onUpdateProductStatus(prod.id, 'published')}
+                                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-semibold cursor-pointer transition-colors ${
+                                    prod.status === 'published'
+                                      ? 'bg-emerald-600 text-white'
+                                      : 'text-zinc-500 hover:text-zinc-900'
+                                  }`}
+                                >
+                                  <Eye className="w-3 h-3" />
+                                  <span>{t.admin.statusPublished}</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => onUpdateProductStatus(prod.id, 'archived')}
+                                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-semibold cursor-pointer transition-colors ${
+                                    prod.status === 'archived'
+                                      ? 'bg-zinc-800 text-white'
+                                      : 'text-zinc-500 hover:text-zinc-900'
+                                  }`}
+                                >
+                                  <Archive className="w-3 h-3" />
+                                  <span>{t.admin.statusArchived}</span>
+                                </button>
+                              </div>
+
+                              {confirmDeleteId === prod.id ? (
+                                <div className="inline-flex items-center gap-1">
+                                  <button
+                                    type="button"
+                                    disabled={deletingId === prod.id}
+                                    onClick={() => void handleConfirmDelete(prod.id)}
+                                    className="px-2.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 disabled:opacity-60 text-white text-[11px] font-semibold cursor-pointer"
+                                  >
+                                    {deletingId === prod.id
+                                      ? t.admin.deletingBtn
+                                      : t.admin.confirmDeleteBtn}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={deletingId === prod.id}
+                                    onClick={() => setConfirmDeleteId(null)}
+                                    className="px-2 py-1.5 rounded-lg border border-zinc-200 text-zinc-600 hover:text-zinc-950 text-[11px] font-semibold cursor-pointer"
+                                  >
+                                    {t.admin.cancelBtn}
+                                  </button>
+                                </div>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteId(prod.id)}
+                                  title={t.admin.deleteBtn}
+                                  aria-label={`${t.admin.deleteBtn} ${localized.title}`}
+                                  className="p-1.5 rounded-lg border border-zinc-200 text-zinc-400 hover:text-rose-600 hover:border-rose-300 hover:bg-rose-50 transition-colors cursor-pointer"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              )}
                             </div>
                           </td>
                         </tr>
@@ -584,18 +902,18 @@ export function AdminDashboardView({
         {/* TAB 2: ORDERS TRACKER */}
         {activeTab === 'orders' && (
           <div className="bg-white border border-zinc-200 rounded-xl overflow-hidden">
-            <div className="p-4 sm:p-5 border-b border-zinc-200 flex flex-wrap items-center justify-between gap-4">
+            <div className="p-4 sm:p-5 border-b border-zinc-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div className="font-display text-base font-bold text-zinc-950">
                 {t.admin.ordersTrackerTitle}
               </div>
 
-              <div className="flex items-center gap-1 p-1 bg-zinc-100 rounded-lg">
+              <div className="grid grid-cols-2 sm:inline-flex items-center gap-1 p-1 bg-zinc-100 rounded-lg w-full sm:w-auto">
                 {(['all', 'pending', 'paid', 'shipped'] as const).map((st) => (
                   <button
                     key={st}
                     type="button"
                     onClick={() => setOrderFilter(st)}
-                    className={`px-3 py-1.5 rounded-md text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                    className={`px-3 py-2 sm:py-1.5 rounded-md text-xs font-medium text-center whitespace-nowrap cursor-pointer transition-colors ${
                       orderFilter === st
                         ? 'bg-white text-zinc-950 shadow-xs'
                         : 'text-zinc-600 hover:text-zinc-950'
@@ -607,7 +925,107 @@ export function AdminDashboardView({
               </div>
             </div>
 
-            <div className="overflow-x-auto">
+            {/* Mobile Orders Card List (< md) */}
+            <div className="md:hidden divide-y divide-zinc-200">
+              {filteredOrders.length === 0 ? (
+                <div className="py-10 px-4 text-center text-xs text-zinc-500">
+                  {t.admin.noOrdersMatch}
+                </div>
+              ) : (
+                filteredOrders.map((order) => (
+                  <div key={`${order.id}-mobile`} className="p-4 space-y-3">
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="min-w-0">
+                        <div className="font-mono text-xs font-bold text-zinc-950 truncate">
+                          #{order.id.length > 14 ? order.id.slice(0, 8) : order.id}
+                        </div>
+                        <div className="text-[11px] text-zinc-500 tabular-nums mt-0.5">
+                          {order.createdAt}
+                        </div>
+                      </div>
+                      <div className="text-right shrink-0">
+                        <div className="text-sm font-mono font-bold text-rose-600 tabular-nums">
+                          {formatUZS(order.totalUzs, lang)}
+                        </div>
+                        <div className="text-[11px] font-semibold text-zinc-700">
+                          {order.paymentProvider}
+                          {order.promoCode ? ` · ${order.promoCode}` : ''}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="bg-zinc-50 rounded-lg p-3 space-y-1 text-xs">
+                      <div className="font-semibold text-zinc-950">{order.customerName}</div>
+                      <div className="font-mono text-zinc-600">{order.phone}</div>
+                      <div className="text-zinc-600 break-words">{order.address}</div>
+                    </div>
+
+                    <ul className="space-y-1 text-xs">
+                      {order.items.map((item, idx) => {
+                        const localizedItem = getLocalizedProductText(item.productId, lang, {
+                          title: item.title,
+                          description: '',
+                          fabric: '',
+                          care: '',
+                        });
+                        return (
+                          <li key={`${order.id}-m-item-${idx}`} className="text-zinc-700">
+                            <span className="font-medium text-zinc-950">
+                              {localizedItem.title}
+                            </span>{' '}
+                            <span className="font-mono text-zinc-500">
+                              ({item.size} × {item.quantity})
+                            </span>
+                          </li>
+                        );
+                      })}
+                    </ul>
+
+                    <div className="grid grid-cols-3 gap-1 p-1 bg-zinc-100 rounded-lg">
+                      <button
+                        type="button"
+                        onClick={() => onUpdateOrderStatus(order.id, 'pending')}
+                        className={`inline-flex items-center justify-center gap-1 px-1.5 py-2 rounded-md text-[11px] font-semibold cursor-pointer transition-colors ${
+                          order.status === 'pending'
+                            ? 'bg-amber-100 text-amber-800'
+                            : 'text-zinc-500 hover:text-zinc-900'
+                        }`}
+                      >
+                        <Clock className="w-3 h-3 shrink-0" />
+                        <span className="truncate">{t.admin.orderPending}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onUpdateOrderStatus(order.id, 'paid')}
+                        className={`inline-flex items-center justify-center gap-1 px-1.5 py-2 rounded-md text-[11px] font-semibold cursor-pointer transition-colors ${
+                          order.status === 'paid'
+                            ? 'bg-emerald-600 text-white'
+                            : 'text-zinc-500 hover:text-zinc-900'
+                        }`}
+                      >
+                        <CheckCircle2 className="w-3 h-3 shrink-0" />
+                        <span className="truncate">{t.admin.orderPaid}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onUpdateOrderStatus(order.id, 'shipped')}
+                        className={`inline-flex items-center justify-center gap-1 px-1.5 py-2 rounded-md text-[11px] font-semibold cursor-pointer transition-colors ${
+                          order.status === 'shipped'
+                            ? 'bg-zinc-900 text-white'
+                            : 'text-zinc-500 hover:text-zinc-900'
+                        }`}
+                      >
+                        <Truck className="w-3 h-3 shrink-0" />
+                        <span className="truncate">{t.admin.orderShipped}</span>
+                      </button>
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+
+            {/* Desktop Orders Table (>= md) */}
+            <div className="hidden md:block overflow-x-auto">
               <table className="w-full text-left text-xs">
                 <thead className="bg-zinc-50 border-b border-zinc-200 text-zinc-600 font-semibold">
                   <tr>
@@ -736,7 +1154,7 @@ export function AdminDashboardView({
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
             <form
               onSubmit={handleCreatePromoSubmit}
-              className="lg:col-span-5 bg-white border border-zinc-200 rounded-xl p-6 space-y-4"
+              className="lg:col-span-5 bg-white border border-zinc-200 rounded-xl p-4 sm:p-6 space-y-4"
             >
               <div className="space-y-1">
                 <h2 className="font-display text-lg font-bold text-zinc-950">
@@ -762,7 +1180,7 @@ export function AdminDashboardView({
                 />
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label htmlFor="builder-type" className="block text-xs font-semibold text-zinc-700 mb-1">
                     {t.admin.discountTypeLabel}
@@ -818,7 +1236,7 @@ export function AdminDashboardView({
             </form>
 
             <div className="lg:col-span-7 bg-white border border-zinc-200 rounded-xl overflow-hidden">
-              <div className="p-5 border-b border-zinc-200 flex items-center justify-between">
+              <div className="p-4 sm:p-5 border-b border-zinc-200 flex items-center justify-between">
                 <h2 className="font-display text-lg font-bold text-zinc-950">
                   {t.admin.existingPromosTitle}
                 </h2>
@@ -833,11 +1251,11 @@ export function AdminDashboardView({
                   return (
                     <div
                       key={promo.id}
-                      className="p-5 flex items-center justify-between gap-4 hover:bg-zinc-50/70"
+                      className="p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4 hover:bg-zinc-50/70"
                     >
-                      <div className="space-y-1">
-                        <div className="flex items-center gap-2.5">
-                          <Tag className="w-4 h-4 text-rose-600" />
+                      <div className="space-y-1 min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <Tag className="w-4 h-4 text-rose-600 shrink-0" />
                           <span className="font-mono text-sm font-bold text-zinc-950">
                             {promo.code}
                           </span>
@@ -858,7 +1276,7 @@ export function AdminDashboardView({
                       <button
                         type="button"
                         onClick={() => onTogglePromo(promo.id)}
-                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-zinc-200 hover:border-zinc-900 text-xs font-semibold text-zinc-800 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+                        className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg border border-zinc-200 hover:border-zinc-900 text-xs font-semibold text-zinc-800 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
                       >
                         {promo.active ? (
                           <>

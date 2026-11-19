@@ -67,6 +67,7 @@ export interface Order {
   totalUzs: number;
   discountUzs: number;
   promoCode?: string;
+  paymentUrl?: string | null;
   createdAt: string;
   items: OrderItem[];
 }

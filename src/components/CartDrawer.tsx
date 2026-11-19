@@ -1,5 +1,15 @@
 import { useState, type FormEvent } from 'react';
-import { CheckCircle2, Minus, Plus, ShoppingBag, Trash2, X } from 'lucide-react';
+import {
+  CheckCircle2,
+  ExternalLink,
+  MapPin,
+  Minus,
+  Plus,
+  RefreshCw,
+  ShoppingBag,
+  Trash2,
+  X,
+} from 'lucide-react';
 import { getLocalizedProductText, TRANSLATIONS, type Language } from '../i18n/translations';
 import type {
   AgeSizeKey,
@@ -11,6 +21,7 @@ import type {
   PromoCode,
 } from '../types/store';
 import { formatUZS } from '../utils/format';
+import { PaymentBrandMark } from './PaymentBadges';
 import { SafeImage } from './SafeImage';
 
 interface CartDrawerProps {
@@ -22,6 +33,7 @@ interface CartDrawerProps {
   onClose: () => void;
   onUpdateQty: (productId: string, size: AgeSizeKey, delta: number) => void;
   onRemoveItem: (productId: string, size: AgeSizeKey) => void;
+  onCheckOrderStatus?: (orderId: string) => Promise<Order>;
   onPlaceOrder: (payload: {
     customerName: string;
     phone: string;
@@ -34,7 +46,7 @@ interface CartDrawerProps {
   }) => Promise<Order> | Order;
 }
 
-const PAYMENT_IDS: PaymentProvider[] = ['Click', 'Payme', 'Uzum'];
+const PAYMENT_IDS: PaymentProvider[] = ['Payme', 'Click', 'Uzum'];
 
 export function CartDrawer({
   lang,
@@ -45,6 +57,7 @@ export function CartDrawer({
   onClose,
   onUpdateQty,
   onRemoveItem,
+  onCheckOrderStatus,
   onPlaceOrder,
 }: CartDrawerProps) {
   const t = TRANSLATIONS[lang];
@@ -57,9 +70,10 @@ export function CartDrawer({
   const [phone, setPhone] = useState('+998 ');
   const [deliveryMethod, setDeliveryMethod] = useState<DeliveryMethod>('courier');
   const [address, setAddress] = useState('');
-  const [paymentProvider, setPaymentProvider] = useState<PaymentProvider>('Click');
+  const [paymentProvider, setPaymentProvider] = useState<PaymentProvider>('Payme');
   const [confirmedOrder, setConfirmedOrder] = useState<Order | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [isCheckingStatus, setIsCheckingStatus] = useState(false);
   const [submitError, setSubmitError] = useState('');
 
   if (!isOpen) return null;
@@ -82,7 +96,7 @@ export function CartDrawer({
       : Math.min(appliedPromo.value, subtotalUzs)
     : 0;
 
-  const deliveryFeeUzs = deliveryMethod === 'courier' && subtotalUzs > 0 ? 25000 : 0;
+  const deliveryFeeUzs = 0;
   const totalUzs = Math.max(0, subtotalUzs - discountUzs + deliveryFeeUzs);
 
   const handleApplyPromo = () => {
@@ -147,7 +161,7 @@ export function CartDrawer({
 
       <div className="relative z-10 w-full max-w-md bg-white h-full flex flex-col border-l border-zinc-200 shadow-2xl">
         {/* Header */}
-        <div className="px-6 py-4 border-b border-zinc-200 flex items-center justify-between">
+        <div className="px-4 sm:px-6 py-4 border-b border-zinc-200 flex items-center justify-between">
           <div className="flex items-center gap-2">
             <ShoppingBag className="w-5 h-5 text-rose-600" />
             <h2 className="font-display text-lg font-bold text-zinc-950">
@@ -169,18 +183,34 @@ export function CartDrawer({
 
         {/* Body */}
         {confirmedOrder ? (
-          <div className="flex-1 p-6 flex flex-col justify-center space-y-6">
+          <div className="flex-1 overflow-y-auto p-6 flex flex-col justify-center space-y-5">
             <div className="space-y-2 text-center">
-              <CheckCircle2 className="w-12 h-12 text-emerald-600 mx-auto" strokeWidth={1.75} />
-              <h3 className="font-display text-2xl font-bold text-zinc-950">
-                {t.cart.confirmedTitle(confirmedOrder.id)}
+              <CheckCircle2 className="w-11 h-11 text-emerald-600 mx-auto" strokeWidth={1.75} />
+              <h3 className="font-display text-xl font-bold text-zinc-950">
+                {t.cart.confirmedTitle(
+                  confirmedOrder.id.length > 14
+                    ? confirmedOrder.id.slice(0, 8)
+                    : confirmedOrder.id,
+                )}
               </h3>
-              <p className="text-sm text-zinc-600">
+              <p className="text-xs text-zinc-600">
                 {t.cart.confirmedDesc(confirmedOrder.paymentProvider)}
               </p>
             </div>
 
             <div className="border border-zinc-200 rounded-xl p-4 space-y-2.5 text-sm">
+              <div className="flex items-center justify-between gap-2 pb-2 border-b border-zinc-100">
+                <PaymentBrandMark provider={confirmedOrder.paymentProvider} size="md" />
+                <span
+                  className={`text-xs font-semibold ${
+                    confirmedOrder.status === 'paid' ? 'text-emerald-700' : 'text-amber-700'
+                  }`}
+                >
+                  {confirmedOrder.status === 'paid'
+                    ? t.cart.paymentStatusPaid
+                    : t.cart.paymentStatusPending}
+                </span>
+              </div>
               <div className="flex justify-between gap-2">
                 <span className="text-zinc-500">{t.cart.customer}</span>
                 <span className="font-medium text-zinc-900">{confirmedOrder.customerName}</span>
@@ -200,6 +230,50 @@ export function CartDrawer({
                 </span>
               </div>
             </div>
+
+            {confirmedOrder.status !== 'paid' && confirmedOrder.paymentUrl ? (
+              <a
+                href={confirmedOrder.paymentUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="w-full py-3.5 px-5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors"
+              >
+                <span>{t.cart.openPaymentApp(confirmedOrder.paymentProvider)}</span>
+                <ExternalLink className="w-4 h-4" />
+              </a>
+            ) : (
+              confirmedOrder.status !== 'paid' && (
+                <p className="text-xs text-zinc-600 bg-zinc-50 border border-zinc-200 rounded-xl p-3 text-center">
+                  {t.cart.paymentPendingHint(confirmedOrder.paymentProvider)}
+                </p>
+              )
+            )}
+
+            {onCheckOrderStatus && confirmedOrder.status !== 'paid' && (
+              <button
+                type="button"
+                disabled={isCheckingStatus}
+                onClick={async () => {
+                  setIsCheckingStatus(true);
+                  try {
+                    const updated = await onCheckOrderStatus(confirmedOrder.id);
+                    setConfirmedOrder((prev) =>
+                      prev ? { ...prev, status: updated.status } : updated,
+                    );
+                  } catch {
+                    // ignore transient refresh failure
+                  } finally {
+                    setIsCheckingStatus(false);
+                  }
+                }}
+                className="w-full py-2.5 rounded-xl border border-zinc-200 hover:border-zinc-900 text-zinc-800 text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-60"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${isCheckingStatus ? 'animate-spin' : ''}`} />
+                <span>
+                  {isCheckingStatus ? t.cart.checkingStatus : t.cart.checkPaymentStatus}
+                </span>
+              </button>
+            )}
 
             <button
               type="button"
@@ -227,7 +301,7 @@ export function CartDrawer({
             </button>
           </div>
         ) : (
-          <form onSubmit={handleSubmit} className="flex-1 overflow-y-auto p-6 space-y-6">
+          <form onSubmit={handleSubmit} className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-6">
             {/* Cart Items */}
             <div className="space-y-4">
               {enrichedItems.map((item) => {
@@ -360,9 +434,7 @@ export function CartDrawer({
                   }`}
                 >
                   <div className="text-xs font-semibold text-zinc-950">{t.cart.courierTitle}</div>
-                  <div className="text-xs text-zinc-500 tabular-nums mt-0.5">
-                    {formatUZS(25000, lang)}
-                  </div>
+                  <div className="text-xs text-zinc-500 mt-0.5">{t.cart.courierSub}</div>
                 </button>
                 <button
                   type="button"
@@ -379,6 +451,13 @@ export function CartDrawer({
                   </div>
                 </button>
               </div>
+
+              {deliveryMethod === 'pickup' && (
+                <div className="flex items-start gap-2.5 p-3 rounded-xl bg-zinc-50 border border-zinc-200 text-xs text-zinc-700">
+                  <MapPin className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                  <span>{t.cart.pickupLandmarkHint}</span>
+                </div>
+              )}
 
               <div className="space-y-3">
                 <div>
@@ -427,7 +506,7 @@ export function CartDrawer({
                 )}
               </div>
 
-              {/* Payment Options */}
+              {/* Payment Options: Payme, Click, Uzum */}
               <div className="space-y-2">
                 <span className="block text-xs font-semibold text-zinc-700">
                   {t.cart.paymentMethodLabel}
@@ -440,14 +519,14 @@ export function CartDrawer({
                         key={provider}
                         type="button"
                         onClick={() => setPaymentProvider(provider)}
-                        className={`p-2.5 rounded-xl border text-center transition-all cursor-pointer ${
+                        className={`p-2.5 rounded-xl border text-center flex flex-col items-center gap-1 transition-all cursor-pointer ${
                           selected
-                            ? 'border-rose-600 bg-rose-50/50 ring-1 ring-rose-600'
+                            ? 'border-rose-600 bg-rose-50/40 ring-1 ring-rose-600'
                             : 'border-zinc-200 hover:border-zinc-400'
                         }`}
                       >
-                        <div className="text-sm font-bold text-zinc-950">{provider}</div>
-                        <div className="text-[11px] text-zinc-500">
+                        <PaymentBrandMark provider={provider} size="md" />
+                        <div className="text-[10px] sm:text-[11px] leading-tight text-zinc-500">
                           {t.cart.paymentSubtitles[provider]}
                         </div>
                       </button>
@@ -472,7 +551,7 @@ export function CartDrawer({
               <div className="flex justify-between text-zinc-600">
                 <span>{t.cart.deliveryRow}</span>
                 <span>
-                  {deliveryFeeUzs === 0 ? t.cart.free : formatUZS(deliveryFeeUzs, lang)}
+                  {deliveryMethod === 'courier' ? t.cart.deliveryYandexRate : t.cart.free}
                 </span>
               </div>
               <div className="flex justify-between text-base font-bold text-zinc-950 pt-2 border-t border-zinc-100">
@@ -487,7 +566,7 @@ export function CartDrawer({
               <button
                 type="submit"
                 disabled={isSubmitting}
-                className="w-full mt-3 py-3.5 px-6 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-60 text-white text-sm font-semibold transition-colors cursor-pointer"
+                className="w-full mt-3 py-3.5 px-4 sm:px-6 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-60 text-white text-xs sm:text-sm font-semibold text-center leading-snug transition-colors cursor-pointer"
               >
                 {isSubmitting
                   ? t.cart.submittingOrder

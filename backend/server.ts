@@ -127,8 +127,11 @@ interface AppConfig {
   adminTelegramId: string;
   telegramWebhookSecret: string | undefined;
   paymeKey: string | undefined;
+  paymeMerchantId: string | undefined;
   clickSecretKey: string | undefined;
   clickServiceId: string | undefined;
+  clickMerchantId: string | undefined;
+  uzumCheckoutUrl: string | undefined;
   allowedOrigin: string | undefined;
   adminApiKey: string | undefined;
 }
@@ -146,8 +149,11 @@ const config: AppConfig = {
   adminTelegramId: requireEnv('ADMIN_TELEGRAM_ID'),
   telegramWebhookSecret: optionalEnv('TELEGRAM_WEBHOOK_SECRET'),
   paymeKey: optionalEnv('PAYME_KEY'),
+  paymeMerchantId: optionalEnv('PAYME_MERCHANT_ID'),
   clickSecretKey: optionalEnv('CLICK_SECRET_KEY'),
   clickServiceId: optionalEnv('CLICK_SERVICE_ID'),
+  clickMerchantId: optionalEnv('CLICK_MERCHANT_ID'),
+  uzumCheckoutUrl: optionalEnv('UZUM_CHECKOUT_URL'),
   allowedOrigin: optionalEnv('ALLOWED_ORIGIN'),
   adminApiKey: optionalEnv('ADMIN_API_KEY'),
 };
@@ -316,14 +322,19 @@ async function tgCall<T>(
   return data.result;
 }
 
-/** Sends an HTML message. Never throws — a failed notification must not crash flows. */
-async function sendTelegramMessage(chatId: number, html: string): Promise<void> {
+/** Sends an HTML message with optional Telegram reply keyboard. Never throws. */
+async function sendTelegramMessage(
+  chatId: number,
+  html: string,
+  replyMarkup?: Record<string, unknown>,
+): Promise<void> {
   try {
     await tgCall('sendMessage', {
       chat_id: chatId,
       text: html,
       parse_mode: 'HTML',
       disable_web_page_preview: true,
+      ...(replyMarkup ? { reply_markup: replyMarkup } : {}),
     });
   } catch (err) {
     console.error('[telegram] sendMessage failed:', err);
@@ -346,15 +357,27 @@ async function downloadTelegramFile(fileId: string): Promise<Buffer> {
 }
 
 // =============================================================================
-// 5. CAPTION PARSER
-//    "Title | PriceUZS | 8-9y:qty, 10-11y:qty | Category"
+// 5. SMART CAPTION PARSER + INTERACTIVE TELEGRAM Q&A
+//    Supports both:
+//      - Strict: "Title | PriceUZS | 8-9y:qty, 10-11y:qty | Category"
+//      - Natural: "Розовое худи 185к все по 5" or photo with Q&A prompts
 // =============================================================================
 
 const CAPTION_FORMAT_HELP =
-  'Format:\n<code>Title | PriceUZS | 8-9y:qty, 10-11y:qty | Category</code>\n' +
-  'Example:\n<code>Pink Denim Jacket | 189000 | 8-9y:5, 10-11y:3 | Jackets</code>';
+  'Отправьте фото (или альбом) — можно:\n' +
+  '• <b>Просто фото</b> или с короткой подписью (например: <code>Розовое худи 185к</code>) — я сам найду цену, категорию и спрошу, чего не хватает.\n' +
+  '• Или сразу в 1 строку:\n<code>Title | PriceUZS | 8-9y:qty, 10-11y:qty | Category</code>';
 
 const SIZE_LABEL_RE = /^\d{1,2}(?:-\d{1,2})?y$/i; // 8-9y, 10-11y, 14y
+
+type DraftField = 'title' | 'priceUzs' | 'ageSizes' | 'category';
+
+interface PartialDraft {
+  title?: string;
+  priceUzs?: number;
+  ageSizes?: Record<string, number>;
+  category?: string;
+}
 
 function parseCaption(caption: string | undefined): ParsedCaption {
   if (!caption || caption.trim() === '') {
@@ -381,7 +404,6 @@ function parseCaption(caption: string | undefined): ParsedCaption {
     throw new UserFacingError('Category must be 1–100 characters.');
   }
 
-  // Price: allow "189 000", "189,000", "189000". UZS has no minor unit in the catalogue.
   const priceDigits = priceRaw.replace(/[\s,._]/g, '');
   if (!/^\d+$/.test(priceDigits)) {
     throw new UserFacingError(`Invalid price: "${escapeHtml(priceRaw)}".`);
@@ -391,7 +413,6 @@ function parseCaption(caption: string | undefined): ParsedCaption {
     throw new UserFacingError('Price must be a positive whole number of UZS.');
   }
 
-  // Sizes: "8-9y:5, 10-11y:3"
   const ageSizes: Record<string, number> = {};
   for (const chunk of sizesRaw.split(',')) {
     const entry = chunk.trim();
@@ -419,6 +440,160 @@ function parseCaption(caption: string | undefined): ParsedCaption {
   }
 
   return { title, priceUzs, ageSizes, category };
+}
+
+function inferCategoryFromText(text: string): string | undefined {
+  const lower = text.toLowerCase();
+  if (/(?:худи|толстов|свитшот|бомбер|куртк|кофт|кардиган|hoodie|jacket|bomber|xudi|kurtka)/i.test(lower)) {
+    return 'Hoodies';
+  }
+  if (/(?:плать|сарафан|юбк|dress|ko['‘’]?ylak|koylak|sundress)/i.test(lower)) {
+    return 'Dresses';
+  }
+  if (/(?:джинс|брюк|штан|карго|denim|jeans|jinsi|shim)/i.test(lower)) {
+    return 'Denim';
+  }
+  if (/(?:комплект|набор|костюм|двойк|тройк|пижам|set|to['‘’]?plam|toplam)/i.test(lower)) {
+    return 'Sets';
+  }
+  return undefined;
+}
+
+function normalizeAgeLabel(raw: string): string {
+  const clean = raw.trim().toLowerCase();
+  return clean.endsWith('y') ? clean : `${clean}y`;
+}
+
+function smartExtractFields(
+  rawText: string | undefined,
+  expectedField?: DraftField,
+): PartialDraft {
+  const text = (rawText ?? '').trim();
+  if (!text) return {};
+
+  // Fast path if strict 4-part pipe format was sent
+  if (text.includes('|') && text.split('|').length === 4) {
+    try {
+      return parseCaption(text);
+    } catch {
+      // fall through to smart extraction
+    }
+  }
+
+  // Direct category selection shortcut when bot asked for category
+  if (expectedField === 'category') {
+    const trimmed = text.trim();
+    if (/^1\b/.test(trimmed)) return { category: 'Hoodies' };
+    if (/^2\b/.test(trimmed)) return { category: 'Dresses' };
+    if (/^3\b/.test(trimmed)) return { category: 'Denim' };
+    if (/^4\b/.test(trimmed)) return { category: 'Sets' };
+    const inferred = inferCategoryFromText(trimmed);
+    if (inferred) return { category: inferred };
+    if (trimmed.length >= 2 && trimmed.length <= 60) {
+      return { category: trimmed };
+    }
+    return {};
+  }
+
+  const draft: PartialDraft = {};
+  let working = text;
+
+  // 1. Extract "все по N" / "hammasi N" / "all N" (and "по N" when bot asked for sizes)
+  const allSizesMatch =
+    working.match(
+      /(?:все\s+размеры\s+по|вс[её]\s+по|hammasi|all(?:\s+sizes)?(?:\s+by)?)\s+(\d{1,3})\b/i,
+    ) ??
+    (expectedField === 'ageSizes'
+      ? working.match(/^(?:вс[её]\s*|по\s*)(\d{1,3})\b/i)
+      : null);
+  if (allSizesMatch) {
+    const qty = Number(allSizesMatch[1]);
+    draft.ageSizes = {
+      '8-9y': qty,
+      '10-11y': qty,
+      '12-13y': qty,
+      '14-16y': qty,
+    };
+    working = working.replace(allSizesMatch[0], ' ');
+  }
+
+  // 2. Extract explicit size:qty pairs (e.g. "8-9y:5", "10-11=3", "12-13 4")
+  const sizePairRe = /\b(8-9|10-11|12-13|14-16|\d{1,2})\s*y?\s*[:=\-]\s*(\d{1,3})\b/gi;
+  const extractedSizes: Record<string, number> = { ...(draft.ageSizes ?? {}) };
+  working = working.replace(sizePairRe, (_full, lbl: string, qtyStr: string) => {
+    extractedSizes[normalizeAgeLabel(lbl)] = Number(qtyStr);
+    return ' ';
+  });
+
+  // Also detect standalone standard age labels like "8-9y, 10-11y" (default qty 1 if none given)
+  const standaloneSizeRe = /\b(8-9y?|10-11y?|12-13y?|14-16y?)\b/gi;
+  working = working.replace(standaloneSizeRe, (_full, lbl: string) => {
+    const norm = normalizeAgeLabel(lbl);
+    if (!(norm in extractedSizes)) {
+      extractedSizes[norm] = 1;
+    }
+    return ' ';
+  });
+
+  if (Object.keys(extractedSizes).length > 0) {
+    draft.ageSizes = extractedSizes;
+  }
+
+  // 3. Extract price (supports "185к", "185 тыс", "185 000 сум", "185000", etc.)
+  const kPriceRe = /(\d+(?:[.,]\d+)?)\s*(?:к|k|тыс\.?|ming)\b/i;
+  const kMatch = working.match(kPriceRe);
+  if (kMatch) {
+    const num = Number(kMatch[1].replace(',', '.'));
+    if (Number.isFinite(num) && num > 0) {
+      draft.priceUzs = Math.round(num * 1000);
+      working = working.replace(kMatch[0], ' ');
+    }
+  } else {
+    const fullPriceRe =
+      /(?:цена|нархи|narxi|price)?\s*[:=\-]?\s*(\d{2,3}(?:[\s.,]\d{3})+|\d{5,8})\s*(?:сум|сўм|sum|so['‘’]?m|uzs)?\b/i;
+    const fullMatch = working.match(fullPriceRe);
+    if (fullMatch) {
+      const digits = Number(fullMatch[1].replace(/[\s.,]/g, ''));
+      if (Number.isSafeInteger(digits) && digits >= 5000 && digits <= 50_000_000) {
+        draft.priceUzs = digits;
+        working = working.replace(fullMatch[0], ' ');
+      }
+    } else if (expectedField === 'priceUzs') {
+      const bareMatch = working.match(/\b(\d{2,8})\b/);
+      if (bareMatch) {
+        const val = Number(bareMatch[1]);
+        if (val >= 10 && val <= 999) {
+          draft.priceUzs = val * 1000;
+          working = working.replace(bareMatch[0], ' ');
+        } else if (val >= 5000 && val <= 50_000_000) {
+          draft.priceUzs = val;
+          working = working.replace(bareMatch[0], ' ');
+        }
+      }
+    }
+  }
+
+  // 4. Infer category from original text keywords
+  const inferredCategory = inferCategoryFromText(text);
+  if (inferredCategory) {
+    draft.category = inferredCategory;
+  }
+
+  // 5. Clean remaining text for product title
+  if (expectedField !== 'priceUzs' && expectedField !== 'ageSizes') {
+    const cleanedTitle = working
+      .replace(/\b(?:цена|стоимость|нархи|narxi|price|сум|сўм|sum|so['‘’]?m|uzs|размеры|размер)\b/gi, ' ')
+      .replace(/[|]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .replace(/^[\s,.:;\-–]+|[\s,.:;\-–]+$/g, '')
+      .trim();
+
+    if (cleanedTitle.length >= 2 && cleanedTitle.length <= 200) {
+      draft.title = cleanedTitle;
+    }
+  }
+
+  return draft;
 }
 
 // =============================================================================
@@ -476,57 +651,200 @@ async function processAndUploadPhoto(fileId: string): Promise<UploadedImage> {
   return { key, url: buildPublicUrl(key) };
 }
 
-/** Best-effort removal of uploaded objects (used when the DB insert fails). */
-async function deleteUploadedImages(images: UploadedImage[]): Promise<void> {
-  await Promise.allSettled(
-    images.map((img) =>
-      r2.send(new DeleteObjectCommand({ Bucket: config.r2Bucket, Key: img.key })),
+/** Extracts the R2 object key from a stored public URL. */
+function extractR2KeyFromUrl(url: string): string | null {
+  const trimmed = url.trim();
+  if (!trimmed) return null;
+  const base = (config.r2PublicUrl ?? `${config.r2Endpoint}/${config.r2Bucket}`).replace(
+    /\/+$/,
+    '',
+  );
+  if (trimmed.startsWith(`${base}/`)) {
+    return decodeURIComponent(trimmed.slice(base.length + 1).split('?')[0] ?? '');
+  }
+  try {
+    const parsed = new URL(trimmed);
+    const match = parsed.pathname.match(/\/?(products\/\d{4}\/\d{2}\/[^?#]+)/);
+    if (match?.[1]) return decodeURIComponent(match[1]);
+  } catch {
+    // ignore invalid URL
+  }
+  return null;
+}
+
+/** Deletes R2 objects by their keys and returns the count of successful removals. */
+async function deleteR2Keys(keys: string[]): Promise<number> {
+  const uniqueKeys = [...new Set(keys.map((k) => k.trim()).filter(Boolean))];
+  if (uniqueKeys.length === 0) return 0;
+  const results = await Promise.allSettled(
+    uniqueKeys.map((key) =>
+      r2.send(new DeleteObjectCommand({ Bucket: config.r2Bucket, Key: key })),
     ),
   );
+  return results.filter((r) => r.status === 'fulfilled').length;
+}
+
+/** Best-effort removal of uploaded objects (used when DB insert fails or session cancels). */
+async function deleteUploadedImages(images: UploadedImage[]): Promise<void> {
+  await deleteR2Keys(images.map((img) => img.key));
+}
+
+/** Best-effort removal of R2 images referenced by stored product URLs. */
+async function deleteProductImagesFromR2(imageUrls: unknown): Promise<number> {
+  if (!Array.isArray(imageUrls)) return 0;
+  const keys = imageUrls
+    .filter((u): u is string => typeof u === 'string')
+    .map(extractR2KeyFromUrl)
+    .filter((k): k is string => Boolean(k));
+  return deleteR2Keys(keys);
 }
 
 // =============================================================================
-// 7. PRODUCT CREATION (admin flow)
+// 7. PRODUCT CREATION & CONVERSATIONAL DRAFT SESSIONS
 // =============================================================================
 
-/** Full flow: parse caption -> process photos -> insert draft product. */
-async function createDraftProduct(
-  fileIds: string[],
-  caption: string | undefined,
+interface PendingProductSession {
+  chatId: number;
+  uploaded: UploadedImage[];
+  draft: PartialDraft;
+  awaitingField: DraftField;
+  createdAt: number;
+}
+
+const pendingSessions = new Map<number, PendingProductSession>();
+const SESSION_TTL_MS = 15 * 60 * 1000;
+
+function formatUzsTg(amount: number): string {
+  return `${amount.toLocaleString('en-US').replace(/,/g, ' ')} сум`;
+}
+
+function nextMissingField(draft: PartialDraft): DraftField | null {
+  if (!draft.title) return 'title';
+  if (!draft.priceUzs) return 'priceUzs';
+  if (!draft.ageSizes || Object.keys(draft.ageSizes).length === 0) return 'ageSizes';
+  if (!draft.category) return 'category';
+  return null;
+}
+
+function formatRecognizedSummary(draft: PartialDraft): string {
+  const lines: string[] = [];
+  if (draft.title) lines.push(`🏷 ${escapeHtml(draft.title)}`);
+  if (draft.priceUzs) lines.push(`💰 ${formatUzsTg(draft.priceUzs)}`);
+  if (draft.ageSizes && Object.keys(draft.ageSizes).length > 0) {
+    const sizesStr = Object.entries(draft.ageSizes)
+      .map(([k, v]) => `${escapeHtml(k)}: ${v}`)
+      .join(', ');
+    lines.push(`📏 ${sizesStr}`);
+  }
+  if (draft.category) lines.push(`🗂 ${escapeHtml(draft.category)}`);
+  return lines.join('\n');
+}
+
+function buildPromptForField(field: DraftField): {
+  prompt: string;
+  replyMarkup?: Record<string, unknown>;
+} {
+  switch (field) {
+    case 'title':
+      return {
+        prompt:
+          '🏷 <b>Как называется товар?</b>\n' +
+          'Можете сразу дописать цену и размеры (например: <code>Розовое худи 185к все по 5</code>)\n' +
+          '<i>Для отмены отправьте /cancel</i>',
+      };
+    case 'priceUzs':
+      return {
+        prompt:
+          '💰 <b>Укажите цену в сумах</b>\n' +
+          'Например: <code>185000</code>, <code>185к</code> или <code>220 тыс</code>',
+        replyMarkup: {
+          keyboard: [
+            [{ text: '150000' }, { text: '185000' }, { text: '220000' }],
+            [{ text: '250000' }, { text: '290000' }, { text: '350000' }],
+          ],
+          resize_keyboard: true,
+          one_time_keyboard: true,
+        },
+      };
+    case 'ageSizes':
+      return {
+        prompt:
+          '📏 <b>Какие размеры и количество есть в наличии?</b>\n' +
+          'Нажмите готовую кнопку или напишите, например: <code>8-9y:5, 10-11y:3</code>',
+        replyMarkup: {
+          keyboard: [
+            [{ text: 'Все по 3' }, { text: 'Все по 5' }],
+            [{ text: '8-9y:3, 10-11y:4, 12-13y:3' }],
+            [{ text: '8-9y:2, 10-11y:2, 12-13y:2, 14-16y:2' }],
+          ],
+          resize_keyboard: true,
+          one_time_keyboard: true,
+        },
+      };
+    case 'category':
+      return {
+        prompt:
+          '🗂 <b>Выберите категорию товара</b>\n' +
+          'Нажмите кнопку ниже или напишите своё название:',
+        replyMarkup: {
+          keyboard: [
+            [{ text: 'Худи' }, { text: 'Платья' }],
+            [{ text: 'Джинсы' }, { text: 'Комплекты' }],
+          ],
+          resize_keyboard: true,
+          one_time_keyboard: true,
+        },
+      };
+  }
+}
+
+async function insertDraftInSupabase(
+  parsed: ParsedCaption,
+  uploaded: UploadedImage[],
 ): Promise<ProductRow> {
-  const parsed = parseCaption(caption); // throws UserFacingError early, before any I/O
-
-  const limited = fileIds.slice(0, MAX_IMAGES_PER_PRODUCT);
-  const uploaded: UploadedImage[] = await Promise.all(
-    limited.map((id) => processAndUploadPhoto(id)),
-  ).catch((err: unknown) => {
-    // Promise.all rejects on first failure; other uploads may have succeeded but
-    // we have no handles to them. Their keys are random so orphans are harmless.
-    throw err;
-  });
-
   const { data, error } = await supabase
     .from('products')
     .insert({
       title: parsed.title,
       price_uzs: parsed.priceUzs,
-      age_sizes: parsed.ageSizes, // stored as JSONB
+      age_sizes: parsed.ageSizes,
       category: parsed.category,
-      images: uploaded.map((u) => u.url), // JSONB array of URLs
+      images: uploaded.map((u) => u.url),
       status: 'draft',
     })
     .select('id,title,price_uzs,age_sizes,category,images,status')
     .single();
 
   if (error || !data) {
-    await deleteUploadedImages(uploaded); // avoid orphaned files in R2
+    await deleteUploadedImages(uploaded);
     throw new Error(`Supabase insert failed: ${error?.message ?? 'no data'}`);
   }
   return data as ProductRow;
 }
 
+async function notifyDraftCreated(chatId: number, product: ProductRow): Promise<void> {
+  const sizes = Object.entries(product.age_sizes)
+    .map(([label, qty]) => `${escapeHtml(label)}: ${qty}`)
+    .join(', ');
+
+  await sendTelegramMessage(
+    chatId,
+    [
+      '✅ <b>Черновик товара создан</b>',
+      `🆔 <code>${escapeHtml(product.id)}</code>`,
+      `🏷 ${escapeHtml(product.title)}`,
+      `💰 ${formatUzsTg(product.price_uzs)}`,
+      `📏 ${sizes}`,
+      `🗂 ${escapeHtml(product.category)}`,
+      `🖼 Фото: ${product.images.length} шт.`,
+      'Статус: <b>черновик (draft)</b> — опубликуйте в админке сайта.',
+    ].join('\n'),
+    { remove_keyboard: true },
+  );
+}
+
 // =============================================================================
-// 8. TELEGRAM WEBHOOK — album buffering + dispatch
+// 8. TELEGRAM WEBHOOK — album buffering + smart Q&A dispatch
 // =============================================================================
 
 interface AlbumBuffer {
@@ -557,36 +875,66 @@ function largestPhoto(photo: TgPhotoSize[]): TgPhotoSize | undefined {
   )[0];
 }
 
-/** Runs the product creation and reports the outcome to the admin chat. */
+/** Runs photo upload + smart caption parsing -> creates draft or asks missing info. */
 async function handleProductSubmission(
   chatId: number,
   fileIds: string[],
   caption: string | undefined,
 ): Promise<void> {
   try {
-    await sendTelegramMessage(
-      chatId,
-      `⏳ Processing ${fileIds.length} photo(s)…`,
-    );
-    const product = await createDraftProduct(fileIds, caption);
-
-    const sizes = Object.entries(product.age_sizes)
-      .map(([label, qty]) => `${escapeHtml(label)}: ${qty}`)
-      .join(', ');
+    // Cancel any stale unfinished session from this chat
+    const existingSession = pendingSessions.get(chatId);
+    if (existingSession) {
+      pendingSessions.delete(chatId);
+      void deleteUploadedImages(existingSession.uploaded);
+    }
 
     await sendTelegramMessage(
       chatId,
-      [
-        '✅ <b>Draft product created</b>',
-        `🆔 <code>${escapeHtml(product.id)}</code>`,
-        `🏷 ${escapeHtml(product.title)}`,
-        `💰 ${product.price_uzs.toLocaleString('en-US').replace(/,/g, ' ')} UZS`,
-        `📏 ${sizes}`,
-        `🗂 ${escapeHtml(product.category)}`,
-        `🖼 ${product.images.length} image(s)`,
-        'Status: <b>draft</b>',
-      ].join('\n'),
+      `⏳ Загружаю и сжимаю фото (${fileIds.length} шт.)…`,
     );
+
+    const limited = fileIds.slice(0, MAX_IMAGES_PER_PRODUCT);
+    const uploaded: UploadedImage[] = await Promise.all(
+      limited.map((id) => processAndUploadPhoto(id)),
+    );
+
+    const draft = smartExtractFields(caption);
+    if (draft.title && !draft.category) {
+      draft.category = inferCategoryFromText(draft.title);
+    }
+
+    const missing = nextMissingField(draft);
+    if (!missing) {
+      const product = await insertDraftInSupabase(
+        {
+          title: draft.title as string,
+          priceUzs: draft.priceUzs as number,
+          ageSizes: draft.ageSizes as Record<string, number>,
+          category: draft.category as string,
+        },
+        uploaded,
+      );
+      await notifyDraftCreated(chatId, product);
+      return;
+    }
+
+    // Store session and ask for the first missing piece of info
+    pendingSessions.set(chatId, {
+      chatId,
+      uploaded,
+      draft,
+      awaitingField: missing,
+      createdAt: Date.now(),
+    });
+
+    const summary = formatRecognizedSummary(draft);
+    const { prompt, replyMarkup } = buildPromptForField(missing);
+    const header = summary
+      ? `📸 <b>Фото сохранено (${uploaded.length} шт.)</b>\n\nРаспознано:\n${summary}\n\n`
+      : `📸 <b>Фото сохранено (${uploaded.length} шт.)</b>\n\n`;
+
+    await sendTelegramMessage(chatId, `${header}${prompt}`, replyMarkup);
   } catch (err) {
     if (err instanceof UserFacingError) {
       await sendTelegramMessage(chatId, `⚠️ ${err.message}`);
@@ -594,10 +942,95 @@ async function handleProductSubmission(
       console.error('[telegram] product submission failed:', err);
       await sendTelegramMessage(
         chatId,
-        '❌ Something went wrong while saving the product. Please try again.',
+        '❌ Произошла ошибка при обработке товара. Попробуйте ещё раз.',
       );
     }
   }
+}
+
+/** Handles follow-up text replies during an interactive draft Q&A session. */
+async function handlePendingSessionReply(
+  chatId: number,
+  text: string,
+): Promise<void> {
+  const session = pendingSessions.get(chatId);
+  if (!session) return;
+
+  if (Date.now() - session.createdAt > SESSION_TTL_MS) {
+    pendingSessions.delete(chatId);
+    void deleteUploadedImages(session.uploaded);
+    await sendTelegramMessage(
+      chatId,
+      '⌛ Время ожидания истекло. Отправьте фото товара заново.',
+      { remove_keyboard: true },
+    );
+    return;
+  }
+
+  const trimmed = text.trim();
+  if (/^\/?cancel$/i.test(trimmed) || /^отмена$/i.test(trimmed)) {
+    pendingSessions.delete(chatId);
+    void deleteUploadedImages(session.uploaded);
+    await sendTelegramMessage(chatId, '❌ Добавление товара отменено.', {
+      remove_keyboard: true,
+    });
+    return;
+  }
+
+  const extracted = smartExtractFields(trimmed, session.awaitingField);
+  if (extracted.title && !session.draft.title) session.draft.title = extracted.title;
+  if (extracted.priceUzs) session.draft.priceUzs = extracted.priceUzs;
+  if (extracted.ageSizes && Object.keys(extracted.ageSizes).length > 0) {
+    session.draft.ageSizes = {
+      ...(session.draft.ageSizes ?? {}),
+      ...extracted.ageSizes,
+    };
+  }
+  if (extracted.category) {
+    session.draft.category = extracted.category;
+  } else if (session.draft.title && !session.draft.category) {
+    session.draft.category = inferCategoryFromText(session.draft.title);
+  }
+
+  const missing = nextMissingField(session.draft);
+  if (!missing) {
+    pendingSessions.delete(chatId);
+    try {
+      const product = await insertDraftInSupabase(
+        {
+          title: session.draft.title as string,
+          priceUzs: session.draft.priceUzs as number,
+          ageSizes: session.draft.ageSizes as Record<string, number>,
+          category: session.draft.category as string,
+        },
+        session.uploaded,
+      );
+      await notifyDraftCreated(chatId, product);
+    } catch (err) {
+      console.error('[telegram] session save failed:', err);
+      await sendTelegramMessage(
+        chatId,
+        '❌ Не удалось сохранить товар в базу. Отправьте фото ещё раз.',
+        { remove_keyboard: true },
+      );
+    }
+    return;
+  }
+
+  // If the user's answer didn't satisfy the awaited field, show a helpful retry prompt
+  const didNotUnderstand = missing === session.awaitingField;
+  session.awaitingField = missing;
+  session.createdAt = Date.now();
+
+  const { prompt, replyMarkup } = buildPromptForField(missing);
+  const summary = formatRecognizedSummary(session.draft);
+  const prefix = didNotUnderstand
+    ? '🤔 Не совсем понял ответ.\n\n'
+    : summary
+    ? `✅ Принял!\n${summary}\n\n`
+    : '';
+
+  await sendTelegramMessage(chatId, `${prefix}${prompt}`, replyMarkup);
 }
 
 /** Adds an album part to its buffer and (re)starts the flush timer. */
@@ -644,12 +1077,25 @@ async function handleTelegramUpdate(update: TgUpdate): Promise<void> {
 
   const chatId = message.chat.id;
 
-  // --- Text commands ----------------------------------------------------------
+  // --- Text messages & Q&A replies -------------------------------------------
   if (!message.photo || message.photo.length === 0) {
-    if (message.text?.startsWith('/start') || message.text?.startsWith('/help')) {
+    const text = message.text ?? '';
+    if (text.startsWith('/start') || text.startsWith('/help')) {
+      pendingSessions.delete(chatId);
       await sendTelegramMessage(
         chatId,
-        `👋 Send a photo (or album) with a caption.\n${CAPTION_FORMAT_HELP}`,
+        `👋 <b>Бот магазина Marvarid Girls</b>\n\n${CAPTION_FORMAT_HELP}`,
+        { remove_keyboard: true },
+      );
+      return;
+    }
+
+    if (pendingSessions.has(chatId) && text.trim() !== '') {
+      await handlePendingSessionReply(chatId, text);
+    } else if (text.trim() !== '') {
+      await sendTelegramMessage(
+        chatId,
+        '📸 Сначала отправьте <b>фото товара</b> (можно с текстом или без него).',
       );
     }
     return;
@@ -1342,7 +1788,8 @@ app.post(
       }
     }
 
-    const deliveryFeeUzs = deliveryMethod === 'courier' ? 25000 : 0;
+    // Delivery is via Yandex Delivery (paid by customer at Yandex rate) or free pickup
+    const deliveryFeeUzs = 0;
     const totalUzs = Math.max(0, subtotalUzs - discountUzs + deliveryFeeUzs);
 
     // Insert order (gracefully fallback if extended columns haven't been migrated yet)
@@ -1401,6 +1848,33 @@ app.post(
       prod.age_sizes = updatedSizes;
     }
 
+    const orderId = String(insertedOrder.id ?? '');
+    const providerKey = paymentProvider.toLowerCase();
+    let paymentUrl: string | null = null;
+
+    if (providerKey === 'payme' && config.paymeMerchantId && orderId) {
+      const encoded = Buffer.from(
+        `m=${config.paymeMerchantId};ac.order_id=${orderId};a=${Math.round(totalUzs) * 100}`,
+      ).toString('base64');
+      paymentUrl = `https://checkout.paycom.uz/${encoded}`;
+    } else if (
+      providerKey === 'click' &&
+      config.clickServiceId &&
+      config.clickMerchantId &&
+      orderId
+    ) {
+      paymentUrl =
+        `https://my.click.uz/services/pay?service_id=${encodeURIComponent(config.clickServiceId)}` +
+        `&merchant_id=${encodeURIComponent(config.clickMerchantId)}` +
+        `&amount=${Math.round(totalUzs)}` +
+        `&transaction_param=${encodeURIComponent(orderId)}`;
+    } else if (providerKey === 'uzum' && config.uzumCheckoutUrl && orderId) {
+      const sep = config.uzumCheckoutUrl.includes('?') ? '&' : '?';
+      paymentUrl =
+        `${config.uzumCheckoutUrl}${sep}order_id=${encodeURIComponent(orderId)}` +
+        `&amount=${Math.round(totalUzs)}`;
+    }
+
     res.status(201).json({
       ok: true,
       order: {
@@ -1412,8 +1886,23 @@ app.post(
         promo_code: insertedOrder.promo_code ?? promoCode ?? null,
         discount_uzs: insertedOrder.discount_uzs ?? discountUzs,
         items: insertedOrder.items ?? verifiedItems,
+        payment_url: paymentUrl,
       },
     });
+  }),
+);
+
+/** Public order payment status check. */
+app.get(
+  '/api/orders/:id',
+  asyncHandler(async (req, res) => {
+    const orderId = String(req.params.id ?? '');
+    const order = await findOrderById(orderId);
+    if (!order) {
+      res.status(404).json({ ok: false, error: 'Order not found' });
+      return;
+    }
+    res.status(200).json({ ok: true, order });
   }),
 );
 
@@ -1481,6 +1970,113 @@ app.patch(
     }
 
     res.status(200).json({ ok: true, product: data });
+  }),
+);
+
+/** Admin: permanently delete a product from Supabase AND remove its images from Cloudflare R2. */
+app.delete(
+  '/api/admin/products/:id',
+  requireAdmin,
+  asyncHandler(async (req, res) => {
+    const productId = String(req.params.id ?? '').trim();
+    if (!productId) {
+      res.status(400).json({ ok: false, error: 'Missing product ID' });
+      return;
+    }
+
+    const { data: existing, error: fetchErr } = await supabase
+      .from('products')
+      .select('id,images')
+      .eq('id', productId)
+      .maybeSingle();
+
+    if (fetchErr) {
+      throw new Error(`Supabase product lookup failed: ${fetchErr.message}`);
+    }
+    if (!existing) {
+      res.status(404).json({ ok: false, error: 'Product not found' });
+      return;
+    }
+
+    const { error: deleteErr } = await supabase
+      .from('products')
+      .delete()
+      .eq('id', productId);
+
+    if (deleteErr) {
+      throw new Error(`Supabase product delete failed: ${deleteErr.message}`);
+    }
+
+    const deletedImagesCount = await deleteProductImagesFromR2(
+      (existing as { images?: unknown }).images,
+    );
+
+    res.status(200).json({
+      ok: true,
+      deletedId: productId,
+      deletedImagesCount,
+    });
+  }),
+);
+
+/** Admin: bulk permanent cleanup for drafts and/or archived products + their R2 images. */
+app.post(
+  '/api/admin/products/cleanup',
+  requireAdmin,
+  asyncHandler(async (req, res) => {
+    const body = isRecord(req.body) ? req.body : {};
+    const rawStatuses = Array.isArray(body.statuses) ? body.statuses : [];
+    const statuses = rawStatuses.filter(
+      (s): s is 'draft' | 'archived' => s === 'draft' || s === 'archived',
+    );
+
+    if (statuses.length === 0) {
+      res.status(400).json({
+        ok: false,
+        error: 'Specify at least one status to clean up ("draft" or "archived")',
+      });
+      return;
+    }
+
+    const { data: rows, error: fetchErr } = await supabase
+      .from('products')
+      .select('id,images')
+      .in('status', statuses);
+
+    if (fetchErr) {
+      throw new Error(`Supabase cleanup lookup failed: ${fetchErr.message}`);
+    }
+
+    const targets = (rows ?? []) as Array<{ id: string; images?: unknown }>;
+    if (targets.length === 0) {
+      res.status(200).json({
+        ok: true,
+        deletedCount: 0,
+        deletedImagesCount: 0,
+        deletedIds: [],
+      });
+      return;
+    }
+
+    const targetIds = targets.map((r) => String(r.id));
+    const { error: deleteErr } = await supabase
+      .from('products')
+      .delete()
+      .in('id', targetIds);
+
+    if (deleteErr) {
+      throw new Error(`Supabase bulk delete failed: ${deleteErr.message}`);
+    }
+
+    const allImageUrls = targets.flatMap((r) => (Array.isArray(r.images) ? r.images : []));
+    const deletedImagesCount = await deleteProductImagesFromR2(allImageUrls);
+
+    res.status(200).json({
+      ok: true,
+      deletedCount: targetIds.length,
+      deletedImagesCount,
+      deletedIds: targetIds,
+    });
   }),
 );
 

@@ -3,6 +3,7 @@ import { HERO_LOOKBOOK_IMAGE } from '../data/initialStoreData';
 import { getLocalizedProductText, TRANSLATIONS, type Language } from '../i18n/translations';
 import type { AgeSizeKey, CategoryFilter, Product, ProductCategory } from '../types/store';
 import { formatUZS, normalizeCategoryKey } from '../utils/format';
+import { PaymentLogoStrip } from './PaymentBadges';
 import { SafeImage } from './SafeImage';
 
 interface StorefrontViewProps {
@@ -79,22 +80,22 @@ export function StorefrontView({
                 <span>{t.hero.kickerRight}</span>
               </div>
 
-              <h1 className="font-display text-4xl sm:text-5xl font-extrabold tracking-tight text-zinc-950 leading-[1.08] text-balance">
+              <h1 className="font-display text-3xl sm:text-5xl font-extrabold tracking-tight text-zinc-950 leading-[1.1] text-balance">
                 {t.hero.headline}
               </h1>
 
-              <p className="text-base text-zinc-600 leading-relaxed max-w-md">
+              <p className="text-sm sm:text-base text-zinc-600 leading-relaxed max-w-md">
                 {t.hero.subtitle}
               </p>
 
-              <div className="flex flex-wrap items-center gap-3 pt-1">
+              <div className="flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-2.5 sm:gap-3 pt-1">
                 <button
                   type="button"
                   onClick={() => {
                     onSelectCategory('All');
                     scrollToCatalog();
                   }}
-                  className="inline-flex items-center gap-2 px-6 py-3 min-h-[44px] rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-sm font-semibold whitespace-nowrap shrink-0 transition-colors duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-600 focus-visible:ring-offset-2"
+                  className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-6 py-3 min-h-[44px] rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-sm font-semibold whitespace-nowrap shrink-0 transition-colors duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-600 focus-visible:ring-offset-2"
                 >
                   <span>{t.hero.shopCta}</span>
                   <ArrowRight className="w-4 h-4" />
@@ -103,7 +104,7 @@ export function StorefrontView({
                 <button
                   type="button"
                   onClick={onOpenSizeGuide}
-                  className="inline-flex items-center gap-2 px-5 py-3 min-h-[44px] rounded-lg bg-white border border-zinc-300 hover:border-zinc-900 text-zinc-900 text-sm font-semibold whitespace-nowrap shrink-0 transition-colors duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-900"
+                  className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-5 py-3 min-h-[44px] rounded-lg bg-white border border-zinc-300 hover:border-zinc-900 text-zinc-900 text-sm font-semibold whitespace-nowrap shrink-0 transition-colors duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-900"
                 >
                   <Ruler className="w-4 h-4 text-zinc-600" />
                   <span>{t.hero.sizeGuideCta}</span>
@@ -126,35 +127,10 @@ export function StorefrontView({
 
       {/* 2. Catalog Filter Toolbar & Product Grid */}
       <section id="catalog-section" className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-10 sm:py-12 space-y-8">
-        <div className="space-y-4 pb-6 border-b border-zinc-200">
-          <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-            {/* Category Tabs */}
-            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar p-1 bg-zinc-100 rounded-xl w-full md:w-auto">
-              {CATEGORIES.map((category) => {
-                const isActive = selectedCategory === category;
-                return (
-                  <button
-                    key={category}
-                    type="button"
-                    onClick={() => onSelectCategory(category)}
-                    className={`px-4 py-2 min-h-[40px] rounded-lg text-sm font-semibold whitespace-nowrap shrink-0 transition-colors duration-150 cursor-pointer ${
-                      isActive
-                        ? category === 'Sale'
-                          ? 'bg-rose-600 text-white shadow-xs'
-                          : 'bg-white text-zinc-950 shadow-xs'
-                        : category === 'Sale'
-                        ? 'text-rose-600 hover:text-rose-700'
-                        : 'text-zinc-600 hover:text-zinc-950'
-                    }`}
-                  >
-                    {categoryLabel(category)}
-                  </button>
-                );
-              })}
-            </div>
-
-            {/* Search Input */}
-            <div className="relative w-full md:w-72">
+        <div className="space-y-4 pb-5 border-b border-zinc-200">
+          {/* Mobile Compact Filter Controls (< md) */}
+          <div className="md:hidden space-y-3">
+            <div className="relative w-full">
               <Search className="w-4 h-4 text-zinc-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 type="text"
@@ -175,45 +151,53 @@ export function StorefrontView({
                 </button>
               )}
             </div>
-          </div>
 
-          {/* Age Filter Row */}
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-2 overflow-x-auto no-scrollbar">
-              <span className="text-xs font-semibold text-zinc-500 whitespace-nowrap shrink-0 mr-1">
-                {t.catalog.filterByAge}
-              </span>
-              <button
-                type="button"
-                onClick={() => onSelectAge('All')}
-                className={`px-3.5 py-1.5 min-h-[36px] rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 border transition-colors duration-150 cursor-pointer ${
-                  selectedAge === 'All'
-                    ? 'bg-zinc-900 border-zinc-900 text-white'
-                    : 'bg-white border-zinc-200 text-zinc-700 hover:border-zinc-400'
-                }`}
-              >
-                {t.catalog.allAges}
-              </button>
-              {AGE_KEYS.map((ageKey) => {
-                const isActive = selectedAge === ageKey;
-                return (
-                  <button
-                    key={ageKey}
-                    type="button"
-                    onClick={() => onSelectAge(ageKey)}
-                    className={`px-3.5 py-1.5 min-h-[36px] rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 border transition-colors duration-150 cursor-pointer ${
-                      isActive
-                        ? 'bg-zinc-900 border-zinc-900 text-white'
-                        : 'bg-white border-zinc-200 text-zinc-700 hover:border-zinc-400'
-                    }`}
-                  >
-                    {t.ageLabels[ageKey]}
-                  </button>
-                );
-              })}
+            <div className="grid grid-cols-2 gap-2.5">
+              <div>
+                <label
+                  htmlFor="mobile-category-filter"
+                  className="block text-[11px] font-semibold text-zinc-500 mb-1"
+                >
+                  {t.catalog.filterByCategory}
+                </label>
+                <select
+                  id="mobile-category-filter"
+                  value={selectedCategory}
+                  onChange={(e) => onSelectCategory(e.target.value as CategoryFilter)}
+                  className="w-full px-3 py-2.5 min-h-[42px] rounded-xl border border-zinc-200 bg-white text-sm font-medium text-zinc-900 focus:border-zinc-900 focus:outline-none"
+                >
+                  {CATEGORIES.map((category) => (
+                    <option key={category} value={category}>
+                      {categoryLabel(category)}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label
+                  htmlFor="mobile-age-filter"
+                  className="block text-[11px] font-semibold text-zinc-500 mb-1"
+                >
+                  {t.catalog.filterByAge}
+                </label>
+                <select
+                  id="mobile-age-filter"
+                  value={selectedAge}
+                  onChange={(e) => onSelectAge(e.target.value as AgeSizeKey | 'All')}
+                  className="w-full px-3 py-2.5 min-h-[42px] rounded-xl border border-zinc-200 bg-white text-sm font-medium text-zinc-900 focus:border-zinc-900 focus:outline-none"
+                >
+                  <option value="All">{t.catalog.allAges}</option>
+                  {AGE_KEYS.map((ageKey) => (
+                    <option key={ageKey} value={ageKey}>
+                      {t.ageLabels[ageKey]}
+                    </option>
+                  ))}
+                </select>
+              </div>
             </div>
 
-            <div className="flex items-center gap-4 text-xs text-zinc-500">
+            <div className="flex items-center justify-between text-xs text-zinc-500">
               <span className="tabular-nums font-medium">
                 {t.catalog.stylesAvailable(products.length)}
               </span>
@@ -225,11 +209,117 @@ export function StorefrontView({
                     onSelectAge('All');
                     onSearchChange('');
                   }}
-                  className="text-rose-600 hover:text-rose-700 font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+                  className="text-rose-600 hover:text-rose-700 font-semibold cursor-pointer"
                 >
                   {t.catalog.resetFilters}
                 </button>
               )}
+            </div>
+          </div>
+
+          {/* Desktop & Tablet Filter Toolbar (>= md) */}
+          <div className="hidden md:block space-y-4">
+            <div className="flex flex-row items-center justify-between gap-4">
+              <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar p-1 bg-zinc-100 rounded-xl w-auto">
+                {CATEGORIES.map((category) => {
+                  const isActive = selectedCategory === category;
+                  return (
+                    <button
+                      key={category}
+                      type="button"
+                      onClick={() => onSelectCategory(category)}
+                      className={`px-4 py-2 min-h-[40px] rounded-lg text-sm font-semibold whitespace-nowrap shrink-0 transition-colors duration-150 cursor-pointer ${
+                        isActive
+                          ? category === 'Sale'
+                            ? 'bg-rose-600 text-white shadow-xs'
+                            : 'bg-white text-zinc-950 shadow-xs'
+                          : category === 'Sale'
+                          ? 'text-rose-600 hover:text-rose-700'
+                          : 'text-zinc-600 hover:text-zinc-950'
+                      }`}
+                    >
+                      {categoryLabel(category)}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="relative w-72 shrink-0">
+                <Search className="w-4 h-4 text-zinc-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => onSearchChange(e.target.value)}
+                  placeholder={t.catalog.searchPlaceholder}
+                  aria-label={t.catalog.searchAria}
+                  className="w-full pl-10 pr-9 py-2.5 min-h-[42px] rounded-xl border border-zinc-200 bg-zinc-50 focus:bg-white focus:border-zinc-900 focus:outline-none text-sm text-zinc-900 placeholder:text-zinc-400 transition-colors"
+                />
+                {searchQuery && (
+                  <button
+                    type="button"
+                    onClick={() => onSearchChange('')}
+                    aria-label={t.catalog.clearSearch}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-zinc-400 hover:text-zinc-700 cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2 overflow-x-auto no-scrollbar">
+                <span className="text-xs font-semibold text-zinc-500 whitespace-nowrap shrink-0 mr-1">
+                  {t.catalog.filterByAge}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => onSelectAge('All')}
+                  className={`px-3.5 py-1.5 min-h-[36px] rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 border transition-colors duration-150 cursor-pointer ${
+                    selectedAge === 'All'
+                      ? 'bg-zinc-900 border-zinc-900 text-white'
+                      : 'bg-white border-zinc-200 text-zinc-700 hover:border-zinc-400'
+                  }`}
+                >
+                  {t.catalog.allAges}
+                </button>
+                {AGE_KEYS.map((ageKey) => {
+                  const isActive = selectedAge === ageKey;
+                  return (
+                    <button
+                      key={ageKey}
+                      type="button"
+                      onClick={() => onSelectAge(ageKey)}
+                      className={`px-3.5 py-1.5 min-h-[36px] rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 border transition-colors duration-150 cursor-pointer ${
+                        isActive
+                          ? 'bg-zinc-900 border-zinc-900 text-white'
+                          : 'bg-white border-zinc-200 text-zinc-700 hover:border-zinc-400'
+                      }`}
+                    >
+                      {t.ageLabels[ageKey]}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="flex items-center gap-4 text-xs text-zinc-500">
+                <span className="tabular-nums font-medium">
+                  {t.catalog.stylesAvailable(products.length)}
+                </span>
+                {(selectedCategory !== 'All' || selectedAge !== 'All' || searchQuery.trim() !== '') && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onSelectCategory('All');
+                      onSelectAge('All');
+                      onSearchChange('');
+                    }}
+                    className="text-rose-600 hover:text-rose-700 font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    {t.catalog.resetFilters}
+                  </button>
+                )}
+              </div>
             </div>
           </div>
         </div>
@@ -301,7 +391,7 @@ export function StorefrontView({
                     />
                   </button>
 
-                  <div className="p-5 flex-1 flex flex-col justify-between gap-4">
+                  <div className="p-4 sm:p-5 flex-1 flex flex-col justify-between gap-4">
                     <div className="space-y-1.5">
                       <div className="flex items-center gap-2 text-xs text-zinc-500">
                         <span className="uppercase tracking-wider font-medium">
@@ -365,7 +455,7 @@ export function StorefrontView({
                                   ? t.catalog.addTitle(sizeKey, qty)
                                   : t.catalog.outTitle(sizeKey)
                               }
-                              className={`py-2 px-1 rounded-lg text-xs font-mono font-medium whitespace-nowrap transition-colors duration-150 ${
+                              className={`py-2 px-1 rounded-lg text-[11px] sm:text-xs font-mono font-medium whitespace-nowrap transition-colors duration-150 ${
                                 available
                                   ? 'bg-zinc-100 text-zinc-900 hover:bg-rose-600 hover:text-white cursor-pointer'
                                   : 'bg-zinc-50 text-zinc-300 line-through cursor-not-allowed'
@@ -407,7 +497,7 @@ export function StorefrontView({
                 {t.promises.swapDesc}
               </p>
             </div>
-            <div className="space-y-2">
+            <div className="space-y-2.5">
               <ShieldCheck className="w-5 h-5 text-rose-600" strokeWidth={1.75} />
               <h3 className="font-display text-base font-bold text-zinc-950">
                 {t.promises.payTitle}
@@ -415,6 +505,9 @@ export function StorefrontView({
               <p className="text-sm text-zinc-600 leading-relaxed">
                 {t.promises.payDesc}
               </p>
+              <div className="pt-0.5">
+                <PaymentLogoStrip size="sm" />
+              </div>
             </div>
           </div>
         </div>

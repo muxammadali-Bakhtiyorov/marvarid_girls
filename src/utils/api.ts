@@ -1,0 +1,350 @@
+import type {
+  AgeSizeKey,
+  DeliveryMethod,
+  Order,
+  OrderItem,
+  OrderStatus,
+  PaymentProvider,
+  Product,
+  ProductStatus,
+  PromoCode,
+} from '../types/store';
+
+export const CONFIGURED_API_URL = (import.meta.env.VITE_API_URL ?? '')
+  .toString()
+  .trim()
+  .replace(/\/+$/, '');
+
+export class AdminAuthError extends Error {
+  constructor(message = 'Unauthorized: invalid admin key') {
+    super(message);
+    this.name = 'AdminAuthError';
+  }
+}
+
+interface RawDbProduct {
+  id: string;
+  title: string;
+  price_uzs: number | string;
+  age_sizes?: Record<string, number> | null;
+  category: string;
+  images?: unknown;
+  status: string;
+  created_at?: string;
+}
+
+interface RawDbOrder {
+  id: string;
+  total_uzs: number | string;
+  status: string;
+  payment_provider?: string | null;
+  customer_name?: string | null;
+  phone?: string | null;
+  delivery_method?: string | null;
+  address?: string | null;
+  promo_code?: string | null;
+  discount_uzs?: number | string | null;
+  items?: unknown;
+  created_at?: string | null;
+}
+
+interface RawDbPromo {
+  id: string;
+  code: string;
+  type: string;
+  value: number | string;
+  expires_at?: string;
+  expiresAt?: string;
+  active: boolean;
+  description?: string;
+}
+
+function formatTimestamp(iso?: string | null): string {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+function normalizeAgeSizes(raw?: Record<string, number> | null): Record<AgeSizeKey, number> {
+  const source = raw && typeof raw === 'object' ? raw : {};
+  return {
+    '8-9y': Math.max(0, Number(source['8-9y'] ?? 0) || 0),
+    '10-11y': Math.max(0, Number(source['10-11y'] ?? 0) || 0),
+    '12-13y': Math.max(0, Number(source['12-13y'] ?? 0) || 0),
+    '14-16y': Math.max(0, Number(source['14-16y'] ?? 0) || 0),
+  };
+}
+
+function normalizePaymentProvider(raw?: string | null): PaymentProvider {
+  const lower = (raw ?? '').toLowerCase();
+  if (lower === 'payme') return 'Payme';
+  if (lower === 'uzum') return 'Uzum';
+  return 'Click';
+}
+
+function normalizeOrderStatus(raw?: string): OrderStatus {
+  if (raw === 'paid') return 'paid';
+  if (raw === 'shipped') return 'shipped';
+  return 'pending';
+}
+
+function normalizeProductStatus(raw?: string): ProductStatus {
+  if (raw === 'published') return 'published';
+  if (raw === 'archived') return 'archived';
+  return 'draft';
+}
+
+export function mapDbProduct(row: RawDbProduct): Product {
+  const images = Array.isArray(row.images)
+    ? row.images.filter((url): url is string => typeof url === 'string' && url.trim() !== '')
+    : [];
+
+  return {
+    id: String(row.id),
+    title: String(row.title ?? 'Untitled'),
+    category: String(row.category ?? 'Sets'),
+    priceUzs: Math.max(0, Number(row.price_uzs ?? 0) || 0),
+    originalPriceUzs: null,
+    status: normalizeProductStatus(row.status),
+    source: 'telegram_bot',
+    telegramMeta: {
+      uploadedBy: 'Telegram Bot · R2',
+      uploadedAt: formatTimestamp(row.created_at),
+      captionRaw: '',
+    },
+    images,
+    description: '',
+    fabric: '',
+    care: '',
+    ageSizes: normalizeAgeSizes(row.age_sizes),
+  };
+}
+
+export function mapDbOrder(row: RawDbOrder): Order {
+  const rawItems = Array.isArray(row.items) ? row.items : [];
+  const items: OrderItem[] = rawItems
+    .filter((i): i is Record<string, unknown> => typeof i === 'object' && i !== null)
+    .map((i) => ({
+      productId: String(i.productId ?? ''),
+      title: String(i.title ?? 'Item'),
+      size: (String(i.size ?? '10-11y') as AgeSizeKey),
+      quantity: Math.max(1, Number(i.quantity ?? 1) || 1),
+      priceUzs: Math.max(0, Number(i.priceUzs ?? 0) || 0),
+    }));
+
+  return {
+    id: String(row.id),
+    customerName: row.customer_name ? String(row.customer_name) : 'Покупатель',
+    phone: row.phone ? String(row.phone) : '—',
+    deliveryMethod: row.delivery_method === 'pickup' ? 'pickup' : 'courier',
+    address: row.address ? String(row.address) : '—',
+    paymentProvider: normalizePaymentProvider(row.payment_provider),
+    status: normalizeOrderStatus(row.status),
+    totalUzs: Math.max(0, Number(row.total_uzs ?? 0) || 0),
+    discountUzs: Math.max(0, Number(row.discount_uzs ?? 0) || 0),
+    promoCode: row.promo_code ? String(row.promo_code) : undefined,
+    createdAt: formatTimestamp(row.created_at),
+    items,
+  };
+}
+
+export function mapDbPromo(row: RawDbPromo): PromoCode {
+  return {
+    id: String(row.id),
+    code: String(row.code).toUpperCase(),
+    type: row.type === 'fixed' ? 'fixed' : 'percent',
+    value: Math.max(0, Number(row.value ?? 0) || 0),
+    expiresAt: String(row.expires_at ?? row.expiresAt ?? '2026-12-31'),
+    active: Boolean(row.active),
+    description: String(row.description ?? ''),
+  };
+}
+
+async function requestJson<T>(
+  baseUrl: string,
+  path: string,
+  options: RequestInit = {},
+  adminKey?: string,
+): Promise<T> {
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    ...((options.headers as Record<string, string>) ?? {}),
+  };
+  if (adminKey) {
+    headers['x-admin-key'] = adminKey;
+  }
+
+  const res = await fetch(`${baseUrl}${path}`, {
+    ...options,
+    headers,
+  });
+
+  const contentType = res.headers.get('content-type') ?? '';
+  if (!contentType.includes('application/json')) {
+    throw new Error(`Unexpected response from server (HTTP ${res.status})`);
+  }
+
+  const data = (await res.json()) as { ok?: boolean; error?: string } & T;
+  if (res.status === 401) {
+    throw new AdminAuthError(data.error ?? 'Unauthorized');
+  }
+  if (!res.ok || data.ok === false) {
+    throw new Error(data.error ?? `Request failed (HTTP ${res.status})`);
+  }
+  return data;
+}
+
+/**
+ * Checks whether a same-origin Express backend is mounted (useful for single-host Render deploys
+ * when VITE_API_URL was left blank). Returns products if reachable, or null otherwise.
+ */
+export async function probeSameOriginProducts(): Promise<Product[] | null> {
+  try {
+    const res = await fetch('/api/products', {
+      headers: { Accept: 'application/json' },
+    });
+    const contentType = res.headers.get('content-type') ?? '';
+    if (!res.ok || !contentType.includes('application/json')) {
+      return null;
+    }
+    const data = (await res.json()) as { ok?: boolean; products?: RawDbProduct[] };
+    if (!data.ok || !Array.isArray(data.products)) {
+      return null;
+    }
+    return data.products.map(mapDbProduct);
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchPublishedProducts(baseUrl: string): Promise<Product[]> {
+  const data = await requestJson<{ products: RawDbProduct[] }>(baseUrl, '/api/products');
+  return (data.products ?? []).map(mapDbProduct);
+}
+
+export async function fetchActivePromos(baseUrl: string): Promise<PromoCode[]> {
+  const data = await requestJson<{ promos: RawDbPromo[] }>(baseUrl, '/api/promos');
+  return (data.promos ?? []).map(mapDbPromo);
+}
+
+export async function createOrderApi(
+  baseUrl: string,
+  payload: {
+    customerName: string;
+    phone: string;
+    deliveryMethod: DeliveryMethod;
+    address: string;
+    paymentProvider: PaymentProvider;
+    promoCode?: string;
+    items: Array<{ productId: string; size: AgeSizeKey; quantity: number }>;
+  },
+): Promise<Order> {
+  const data = await requestJson<{ order: RawDbOrder }>(baseUrl, '/api/orders', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+  return mapDbOrder(data.order);
+}
+
+export async function fetchAdminProducts(baseUrl: string, adminKey?: string): Promise<Product[]> {
+  const data = await requestJson<{ products: RawDbProduct[] }>(
+    baseUrl,
+    '/api/admin/products',
+    {},
+    adminKey,
+  );
+  return (data.products ?? []).map(mapDbProduct);
+}
+
+export async function updateAdminProduct(
+  baseUrl: string,
+  productId: string,
+  patch: { status?: ProductStatus; ageSizes?: Record<AgeSizeKey, number> },
+  adminKey?: string,
+): Promise<Product> {
+  const data = await requestJson<{ product: RawDbProduct }>(
+    baseUrl,
+    `/api/admin/products/${encodeURIComponent(productId)}`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    },
+    adminKey,
+  );
+  return mapDbProduct(data.product);
+}
+
+export async function fetchAdminOrders(baseUrl: string, adminKey?: string): Promise<Order[]> {
+  const data = await requestJson<{ orders: RawDbOrder[] }>(
+    baseUrl,
+    '/api/admin/orders',
+    {},
+    adminKey,
+  );
+  return (data.orders ?? []).map(mapDbOrder);
+}
+
+export async function updateAdminOrderStatus(
+  baseUrl: string,
+  orderId: string,
+  status: OrderStatus,
+  adminKey?: string,
+): Promise<Order> {
+  const data = await requestJson<{ order: RawDbOrder }>(
+    baseUrl,
+    `/api/admin/orders/${encodeURIComponent(orderId)}`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify({ status }),
+    },
+    adminKey,
+  );
+  return mapDbOrder(data.order);
+}
+
+export async function fetchAdminPromos(baseUrl: string, adminKey?: string): Promise<PromoCode[]> {
+  const data = await requestJson<{ promos: RawDbPromo[] }>(
+    baseUrl,
+    '/api/admin/promos',
+    {},
+    adminKey,
+  );
+  return (data.promos ?? []).map(mapDbPromo);
+}
+
+export async function createAdminPromo(
+  baseUrl: string,
+  payload: { code: string; type: 'percent' | 'fixed'; value: number; expiresAt: string; description: string },
+  adminKey?: string,
+): Promise<PromoCode> {
+  const data = await requestJson<{ promo: RawDbPromo }>(
+    baseUrl,
+    '/api/admin/promos',
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    },
+    adminKey,
+  );
+  return mapDbPromo(data.promo);
+}
+
+export async function toggleAdminPromo(
+  baseUrl: string,
+  promoId: string,
+  active: boolean,
+  adminKey?: string,
+): Promise<PromoCode> {
+  const data = await requestJson<{ promo: RawDbPromo }>(
+    baseUrl,
+    `/api/admin/promos/${encodeURIComponent(promoId)}`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify({ active }),
+    },
+    adminKey,
+  );
+  return mapDbPromo(data.promo);
+}

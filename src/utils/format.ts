@@ -1,5 +1,5 @@
 import type { Language } from '../i18n/translations';
-import type { AgeSizeKey, ProductCategory } from '../types/store';
+import type { AgeSizeKey, CategoryFilter, ProductCategory } from '../types/store';
 
 export function formatUZS(amount: number, lang: Language = 'ru'): string {
   const rounded = Math.round(amount);
@@ -19,16 +19,27 @@ export interface ParsedTelegramCaption {
   category: ProductCategory;
 }
 
-const CATEGORY_MAP: Record<string, ProductCategory> = {
+const CATEGORY_MAP: Record<string, string> = {
   hoodies: 'Hoodies',
   hoodie: 'Hoodies',
+  'худи': 'Hoodies',
   dresses: 'Dresses',
   dress: 'Dresses',
+  'платья': 'Dresses',
+  'платье': 'Dresses',
   denim: 'Denim',
   jeans: 'Denim',
+  'джинсы': 'Denim',
   sets: 'Sets',
   set: 'Sets',
+  'комплекты': 'Sets',
+  'комплект': 'Sets',
 };
+
+export function normalizeCategoryKey(category: string): CategoryFilter | string {
+  const clean = category.trim();
+  return CATEGORY_MAP[clean.toLowerCase()] ?? clean;
+}
 
 /**
  * Mirrors server.ts caption parser:
@@ -78,10 +89,11 @@ export function parseTelegramCaption(caption: string): ParsedTelegramCaption {
     throw new Error('Provide at least one size quantity (e.g. 10-11y:5).');
   }
 
-  const mappedCategory = CATEGORY_MAP[categoryRaw.toLowerCase()];
-  if (!mappedCategory) {
-    throw new Error('Category must be one of: Hoodies, Dresses, Denim, Sets.');
+  const cleanCategory = categoryRaw.trim();
+  if (!cleanCategory || cleanCategory.length > 100) {
+    throw new Error('Category must be between 1 and 100 characters.');
   }
+  const mappedCategory = CATEGORY_MAP[cleanCategory.toLowerCase()] ?? cleanCategory;
 
   return { title, priceUzs, ageSizes, category: mappedCategory };
 }

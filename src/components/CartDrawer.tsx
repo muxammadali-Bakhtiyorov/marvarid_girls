@@ -31,7 +31,7 @@ interface CartDrawerProps {
     promoCode?: string;
     discountUzs: number;
     totalUzs: number;
-  }) => Order;
+  }) => Promise<Order> | Order;
 }
 
 const PAYMENT_IDS: PaymentProvider[] = ['Click', 'Payme', 'Uzum'];
@@ -59,6 +59,8 @@ export function CartDrawer({
   const [address, setAddress] = useState('');
   const [paymentProvider, setPaymentProvider] = useState<PaymentProvider>('Click');
   const [confirmedOrder, setConfirmedOrder] = useState<Order | null>(null);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState('');
 
   if (!isOpen) return null;
 
@@ -96,29 +98,38 @@ export function CartDrawer({
     }
   };
 
-  const handleSubmit = (e: FormEvent) => {
+  const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    if (enrichedItems.length === 0) return;
+    if (enrichedItems.length === 0 || isSubmitting) return;
+    setSubmitError('');
+    setIsSubmitting(true);
 
-    const created = onPlaceOrder({
-      customerName: customerName.trim() || t.cart.fullNamePlaceholder,
-      phone: phone.trim(),
-      deliveryMethod,
-      address:
-        deliveryMethod === 'courier' ? address.trim() : t.cart.pickupAddress,
-      paymentProvider,
-      promoCode: appliedPromo?.code,
-      discountUzs,
-      totalUzs,
-    });
+    try {
+      const created = await onPlaceOrder({
+        customerName: customerName.trim() || t.cart.fullNamePlaceholder,
+        phone: phone.trim(),
+        deliveryMethod,
+        address:
+          deliveryMethod === 'courier' ? address.trim() : t.cart.pickupAddress,
+        paymentProvider,
+        promoCode: appliedPromo?.code,
+        discountUzs,
+        totalUzs,
+      });
 
-    setConfirmedOrder(created);
-    setAppliedPromo(null);
-    setPromoInput('');
+      setConfirmedOrder(created);
+      setAppliedPromo(null);
+      setPromoInput('');
+    } catch (err) {
+      setSubmitError(err instanceof Error ? err.message : 'Checkout failed');
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   const handleCloseDrawer = () => {
     setConfirmedOrder(null);
+    setSubmitError('');
     onClose();
   };
 
@@ -469,11 +480,18 @@ export function CartDrawer({
                 <span className="text-rose-600">{formatUZS(totalUzs, lang)}</span>
               </div>
 
+              {submitError && (
+                <p className="text-xs font-medium text-rose-600 pt-1">{submitError}</p>
+              )}
+
               <button
                 type="submit"
-                className="w-full mt-3 py-3.5 px-6 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-sm font-semibold transition-colors cursor-pointer"
+                disabled={isSubmitting}
+                className="w-full mt-3 py-3.5 px-6 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-60 text-white text-sm font-semibold transition-colors cursor-pointer"
               >
-                {t.cart.payWith(formatUZS(totalUzs, lang), paymentProvider)}
+                {isSubmitting
+                  ? t.cart.submittingOrder
+                  : t.cart.payWith(formatUZS(totalUzs, lang), paymentProvider)}
               </button>
             </div>
           </form>

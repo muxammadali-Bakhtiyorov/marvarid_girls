@@ -2,7 +2,7 @@ import { ArrowRight, Ruler, Search, Sparkles, Truck, RefreshCw, ShieldCheck, X }
 import { HERO_LOOKBOOK_IMAGE } from '../data/initialStoreData';
 import { getLocalizedProductText, TRANSLATIONS, type Language } from '../i18n/translations';
 import type { AgeSizeKey, CategoryFilter, Product, ProductCategory } from '../types/store';
-import { formatUZS } from '../utils/format';
+import { formatUZS, normalizeCategoryKey } from '../utils/format';
 import { SafeImage } from './SafeImage';
 
 interface StorefrontViewProps {
@@ -11,6 +11,8 @@ interface StorefrontViewProps {
   selectedCategory: CategoryFilter;
   selectedAge: AgeSizeKey | 'All';
   searchQuery: string;
+  isLoading?: boolean;
+  isLiveMode?: boolean;
   onSelectCategory: (cat: CategoryFilter) => void;
   onSelectAge: (age: AgeSizeKey | 'All') => void;
   onSearchChange: (q: string) => void;
@@ -28,6 +30,8 @@ export function StorefrontView({
   selectedCategory,
   selectedAge,
   searchQuery,
+  isLoading = false,
+  isLiveMode = false,
   onSelectCategory,
   onSelectAge,
   onSearchChange,
@@ -38,7 +42,8 @@ export function StorefrontView({
   const t = TRANSLATIONS[lang];
 
   const categoryLabel = (cat: CategoryFilter | ProductCategory): string => {
-    switch (cat) {
+    const normalized = normalizeCategoryKey(cat);
+    switch (normalized) {
       case 'All':
         return t.nav.all;
       case 'Hoodies':
@@ -51,6 +56,8 @@ export function StorefrontView({
         return t.nav.sets;
       case 'Sale':
         return t.nav.sale;
+      default:
+        return cat;
     }
   };
 
@@ -228,26 +235,35 @@ export function StorefrontView({
         </div>
 
         {/* Product Grid */}
-        {products.length === 0 ? (
+        {isLoading && products.length === 0 ? (
+          <div className="py-16 px-6 text-center border border-zinc-200 rounded-2xl bg-zinc-50/50 space-y-3">
+            <RefreshCw className="w-7 h-7 text-rose-500 mx-auto animate-spin" strokeWidth={1.75} />
+            <p className="text-sm font-medium text-zinc-600">{t.catalog.loading}</p>
+          </div>
+        ) : products.length === 0 ? (
           <div className="py-16 px-6 text-center border border-zinc-200 rounded-2xl bg-zinc-50/50 space-y-3">
             <Sparkles className="w-8 h-8 text-rose-500 mx-auto" strokeWidth={1.5} />
             <h2 className="font-display text-xl font-bold text-zinc-900">
               {t.catalog.emptyTitle}
             </h2>
             <p className="text-sm text-zinc-600 max-w-md mx-auto">
-              {t.catalog.emptyDesc}
+              {isLiveMode && selectedCategory === 'All' && selectedAge === 'All' && searchQuery.trim() === ''
+                ? t.catalog.emptyLiveHint
+                : t.catalog.emptyDesc}
             </p>
-            <button
-              type="button"
-              onClick={() => {
-                onSelectCategory('All');
-                onSelectAge('All');
-                onSearchChange('');
-              }}
-              className="mt-2 px-5 py-2.5 rounded-lg bg-zinc-900 text-white text-sm font-semibold hover:bg-rose-600 transition-colors cursor-pointer"
-            >
-              {t.catalog.showAll}
-            </button>
+            {(selectedCategory !== 'All' || selectedAge !== 'All' || searchQuery.trim() !== '') && (
+              <button
+                type="button"
+                onClick={() => {
+                  onSelectCategory('All');
+                  onSelectAge('All');
+                  onSearchChange('');
+                }}
+                className="mt-2 px-5 py-2.5 rounded-lg bg-zinc-900 text-white text-sm font-semibold hover:bg-rose-600 transition-colors cursor-pointer"
+              >
+                {t.catalog.showAll}
+              </button>
+            )}
           </div>
         ) : (
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-7">

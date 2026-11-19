@@ -2,7 +2,7 @@ export type AgeSizeKey = '8-9y' | '10-11y' | '12-13y' | '14-16y';
 
 export type CategoryFilter = 'All' | 'Hoodies' | 'Dresses' | 'Denim' | 'Sets' | 'Sale';
 
-export type ProductCategory = 'Hoodies' | 'Dresses' | 'Denim' | 'Sets';
+export type ProductCategory = string;
 
 export type ProductStatus = 'draft' | 'published' | 'archived';
 

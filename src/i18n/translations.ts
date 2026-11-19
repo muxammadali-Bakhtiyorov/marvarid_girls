@@ -43,6 +43,8 @@ export interface TranslationBundle {
     details: string;
     addTitle: (size: string, qty: number) => string;
     outTitle: (size: string) => string;
+    loading: string;
+    emptyLiveHint: string;
   };
   promises: {
     deliveryTitle: string;
@@ -69,6 +71,9 @@ export interface TranslationBundle {
     deliveryPickupTitle: string;
     deliveryPickupDesc: string;
     relatedTitle: string;
+    defaultDescription: string;
+    defaultFabric: string;
+    defaultCare: string;
   };
   sizeGuide: {
     kicker: string;
@@ -124,6 +129,7 @@ export interface TranslationBundle {
       Payme: string;
       Uzum: string;
     };
+    submittingOrder: string;
   };
   admin: {
     kicker: string;
@@ -185,6 +191,15 @@ export interface TranslationBundle {
     expiresWord: string;
     pauseBtn: string;
     enableBtn: string;
+    syncLiveBadge: string;
+    syncDemoBadge: string;
+    refreshBtn: string;
+    syncingBtn: string;
+    adminKeyTitle: string;
+    adminKeyDesc: string;
+    adminKeyPlaceholder: string;
+    adminKeySubmit: string;
+    adminKeyInvalid: string;
   };
   footer: {
     tagline: string;
@@ -206,6 +221,8 @@ export interface TranslationBundle {
     draftAdded: (title: string) => string;
     orderStatusUpdated: (id: string, status: string) => string;
     promoActivated: (code: string) => string;
+    syncError: (msg: string) => string;
+    synced: string;
   };
   products: Record<string, ProductTranslation>;
   promoDescriptions: Record<string, string>;
@@ -251,6 +268,9 @@ export const TRANSLATIONS: Record<Language, TranslationBundle> = {
       details: 'Подробнее →',
       addTitle: (size, qty) => `Добавить размер ${size} в корзину (осталось ${qty})`,
       outTitle: (size) => `Размера ${size} нет в наличии`,
+      loading: 'Загрузка каталога...',
+      emptyLiveHint:
+        'Опубликованных товаров пока нет. Загрузите фото в Telegram-бот и переключите статус на «Опубликован» в Админ-панели.',
     },
     promises: {
       deliveryTitle: 'Доставка по Ташкенту в день заказа',
@@ -281,6 +301,9 @@ export const TRANSLATIONS: Record<Language, TranslationBundle> = {
       deliveryPickupDesc:
         'Доставка курьером по Ташкенту в день заказа (25 000 сум) или бесплатная примерка и самовывоз в Tashkent City Mall.',
       relatedTitle: 'Вам также может понравиться',
+      defaultDescription: 'Удобная повседневная модель для девочек 8–16 лет с точной посадкой по возрасту и росту.',
+      defaultFabric: 'Натуральный дышащий хлопок',
+      defaultCare: 'Деликатная стирка при 30°C.',
     },
     sizeGuide: {
       kicker: 'Памятка по посадке и росту',
@@ -344,6 +367,7 @@ export const TRANSLATIONS: Record<Language, TranslationBundle> = {
         Payme: 'Мгновенно',
         Uzum: 'Uzum Pay',
       },
+      submittingOrder: 'Оформляем заказ...',
     },
     admin: {
       kicker: 'Панель управления · Операции магазина',
@@ -405,6 +429,15 @@ export const TRANSLATIONS: Record<Language, TranslationBundle> = {
       expiresWord: 'до',
       pauseBtn: 'Пауза',
       enableBtn: 'Включить',
+      syncLiveBadge: 'Синхронизировано с Supabase',
+      syncDemoBadge: 'Локальный демо-режим (укажите VITE_API_URL)',
+      refreshBtn: 'Обновить',
+      syncingBtn: 'Загрузка...',
+      adminKeyTitle: 'Введите ключ администратора',
+      adminKeyDesc: 'На сервере включён ADMIN_API_KEY. Введите ключ для доступа к товарам и заказам.',
+      adminKeyPlaceholder: 'ADMIN_API_KEY',
+      adminKeySubmit: 'Войти в админку',
+      adminKeyInvalid: 'Неверный ключ администратора.',
     },
     footer: {
       tagline: 'Стильная и удобная одежда на каждый день для девочек 8–16 лет по всему Узбекистану.',
@@ -426,6 +459,8 @@ export const TRANSLATIONS: Record<Language, TranslationBundle> = {
       draftAdded: (title) => `Черновик из Telegram «${title}» добавлен`,
       orderStatusUpdated: (id, status) => `Заказ #${id}: статус «${status}»`,
       promoActivated: (code) => `Промокод ${code} активирован`,
+      syncError: (msg) => `Ошибка сервера: ${msg}`,
+      synced: 'Данные обновлены из базы',
     },
     products: {
       'prod-101': {
@@ -530,6 +565,9 @@ export const TRANSLATIONS: Record<Language, TranslationBundle> = {
       details: 'Batafsil →',
       addTitle: (size, qty) => `${size} o‘lchamini savatga qo‘shish (${qty} dona bor)`,
       outTitle: (size) => `${size} o‘lchami tugagan`,
+      loading: 'Katalog yuklanmoqda...',
+      emptyLiveHint:
+        'Hozircha sotuvda faol mahsulot yo‘q. Telegram botga rasm yuboring va Admin panelda holatini «Sotuvda»ga o‘zgartiring.',
     },
     promises: {
       deliveryTitle: 'Toshkent bo‘ylab shu kuni yetkazish',
@@ -560,6 +598,9 @@ export const TRANSLATIONS: Record<Language, TranslationBundle> = {
       deliveryPickupDesc:
         'Toshkent bo‘ylab shu kuni kuryer (25 000 so‘m) yoki Tashkent City Mall butikida bepul kiyib ko‘rib olish.',
       relatedTitle: 'Sizga yoqishi mumkin bo‘lgan modellar',
+      defaultDescription: '8–16 yoshli qizlar uchun bo‘y va yoshga mos qulay kundalik model.',
+      defaultFabric: 'Tabiiy nafas oladigan paxta mato',
+      defaultCare: '30°C da ehtiyotkorlik bilan yuving.',
     },
     sizeGuide: {
       kicker: 'Bo‘y va o‘lcham bo‘yicha qo‘llanma',
@@ -623,6 +664,7 @@ export const TRANSLATIONS: Record<Language, TranslationBundle> = {
         Payme: 'Tezkor to‘lov',
         Uzum: 'Uzum Pay',
       },
+      submittingOrder: 'Buyurtma yuborilmoqda...',
     },
     admin: {
       kicker: 'Admin panel · Do‘kon boshqaruvi',
@@ -684,6 +726,15 @@ export const TRANSLATIONS: Record<Language, TranslationBundle> = {
       expiresWord: 'muddati',
       pauseBtn: 'To‘xtatish',
       enableBtn: 'Yoqish',
+      syncLiveBadge: 'Supabase bilan ulangan',
+      syncDemoBadge: 'Lokal demo rejim (VITE_API_URL sozlang)',
+      refreshBtn: 'Yangilash',
+      syncingBtn: 'Yuklanmoqda...',
+      adminKeyTitle: 'Admin kalitini kiriting',
+      adminKeyDesc: 'Serverda ADMIN_API_KEY yoqilgan. Mahsulot va buyurtmalarni ko‘rish uchun kalitni kiriting.',
+      adminKeyPlaceholder: 'ADMIN_API_KEY',
+      adminKeySubmit: 'Kirish',
+      adminKeyInvalid: 'Admin kaliti noto‘g‘ri.',
     },
     footer: {
       tagline: 'O‘zbekiston bo‘ylab 8–16 yoshli qizlar uchun zamonaviy va qulay kundalik kiyimlar.',
@@ -705,6 +756,8 @@ export const TRANSLATIONS: Record<Language, TranslationBundle> = {
       draftAdded: (title) => `Telegram qoralamasi «${title}» qo‘shildi`,
       orderStatusUpdated: (id, status) => `Buyurtma #${id} holati: ${status}`,
       promoActivated: (code) => `Promokod ${code} faollashtirildi`,
+      syncError: (msg) => `Server xatosi: ${msg}`,
+      synced: 'Bazadan ma’lumotlar yangilandi',
     },
     products: {
       'prod-101': {
@@ -809,6 +862,9 @@ export const TRANSLATIONS: Record<Language, TranslationBundle> = {
       details: 'Details →',
       addTitle: (size, qty) => `Add ${size} to bag (${qty} left)`,
       outTitle: (size) => `${size} out of stock`,
+      loading: 'Loading catalog...',
+      emptyLiveHint:
+        'No published outfits yet. Send a product photo to your Telegram bot and switch its status to Published in the Admin Dashboard.',
     },
     promises: {
       deliveryTitle: 'Same-day Tashkent delivery',
@@ -839,6 +895,9 @@ export const TRANSLATIONS: Record<Language, TranslationBundle> = {
       deliveryPickupDesc:
         'Same-day courier across Tashkent (25 000 UZS) or free try-on pickup at Tashkent City Mall.',
       relatedTitle: 'More styles she might love',
+      defaultDescription: 'Comfortable everyday outfit sized for girls aged 8–16.',
+      defaultFabric: 'Breathable cotton blend',
+      defaultCare: 'Gentle machine wash at 30°C.',
     },
     sizeGuide: {
       kicker: 'Fit & Height Reference',
@@ -902,6 +961,7 @@ export const TRANSLATIONS: Record<Language, TranslationBundle> = {
         Payme: 'Instant card',
         Uzum: 'Uzum Pay',
       },
+      submittingOrder: 'Placing order...',
     },
     admin: {
       kicker: 'Admin Workspace · Store Operations',
@@ -963,6 +1023,15 @@ export const TRANSLATIONS: Record<Language, TranslationBundle> = {
       expiresWord: 'Expires',
       pauseBtn: 'Pause',
       enableBtn: 'Enable',
+      syncLiveBadge: 'Connected to Supabase',
+      syncDemoBadge: 'Local demo mode (set VITE_API_URL)',
+      refreshBtn: 'Refresh',
+      syncingBtn: 'Syncing...',
+      adminKeyTitle: 'Enter Admin Key',
+      adminKeyDesc: 'ADMIN_API_KEY is enabled on the server. Enter the key to manage products and orders.',
+      adminKeyPlaceholder: 'ADMIN_API_KEY',
+      adminKeySubmit: 'Unlock Admin',
+      adminKeyInvalid: 'Invalid admin key.',
     },
     footer: {
       tagline: 'Trendy, comfortable everyday outfits for girls aged 8 to 16 across Uzbekistan.',
@@ -984,6 +1053,8 @@ export const TRANSLATIONS: Record<Language, TranslationBundle> = {
       draftAdded: (title) => `Telegram draft "${title}" added`,
       orderStatusUpdated: (id, status) => `Order #${id} marked as ${status}`,
       promoActivated: (code) => `Promo code ${code} activated`,
+      syncError: (msg) => `Server error: ${msg}`,
+      synced: 'Synced from database',
     },
     products: {
       'prod-101': {

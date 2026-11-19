@@ -5,7 +5,9 @@ import {
   Eye,
   EyeOff,
   Archive,
+  KeyRound,
   Plus,
+  RefreshCw,
   Search,
   Send,
   Tag,
@@ -21,7 +23,7 @@ import type {
   ProductStatus,
   PromoCode,
 } from '../types/store';
-import { formatUZS, getTotalStock, parseTelegramCaption } from '../utils/format';
+import { formatUZS, getTotalStock, normalizeCategoryKey, parseTelegramCaption } from '../utils/format';
 import { SafeImage } from './SafeImage';
 
 interface AdminDashboardViewProps {
@@ -29,6 +31,12 @@ interface AdminDashboardViewProps {
   products: Product[];
   orders: Order[];
   promos: PromoCode[];
+  isLiveMode?: boolean;
+  isSyncing?: boolean;
+  needsAdminKey?: boolean;
+  adminKeyError?: string;
+  onUnlockAdminKey?: (key: string) => void;
+  onRefreshAdmin?: () => void;
   onUpdateProductStatus: (productId: string, status: ProductStatus) => void;
   onAdjustStock: (productId: string, size: AgeSizeKey, delta: number) => void;
   onAddTelegramDraft: (product: Product) => void;
@@ -47,6 +55,12 @@ export function AdminDashboardView({
   products,
   orders,
   promos,
+  isLiveMode = false,
+  isSyncing = false,
+  needsAdminKey = false,
+  adminKeyError = '',
+  onUnlockAdminKey,
+  onRefreshAdmin,
   onUpdateProductStatus,
   onAdjustStock,
   onAddTelegramDraft,
@@ -61,6 +75,7 @@ export function AdminDashboardView({
   const [statusFilter, setStatusFilter] = useState<ProductStatus | 'all'>('all');
   const [orderFilter, setOrderFilter] = useState<OrderStatus | 'all'>('all');
 
+  const [adminKeyInput, setAdminKeyInput] = useState('');
   const [showTgForm, setShowTgForm] = useState(false);
   const [tgCaption, setTgCaption] = useState(
     'Mint Cropped Fleece Hoodie | 260000 | 8-9y:6, 10-11y:8, 12-13y:5 | Hoodies',
@@ -73,7 +88,8 @@ export function AdminDashboardView({
   const [promoExpires, setPromoExpires] = useState('2026-12-31');
 
   const categoryLabel = (cat: ProductCategory): string => {
-    switch (cat) {
+    const normalized = normalizeCategoryKey(cat);
+    switch (normalized) {
       case 'Hoodies':
         return t.nav.hoodies;
       case 'Dresses':
@@ -82,6 +98,8 @@ export function AdminDashboardView({
         return t.nav.denim;
       case 'Sets':
         return t.nav.sets;
+      default:
+        return cat;
     }
   };
 
@@ -125,7 +143,7 @@ export function AdminDashboardView({
     e.preventDefault();
     try {
       const parsed = parseTelegramCaption(tgCaption);
-      const imageByCategory: Record<Product['category'], string> = {
+      const imageByCategory: Record<string, string> = {
         Hoodies: '/src/assets/images/product_varsity_jacket_1795025119272.jpg',
         Dresses: '/src/assets/images/product_lilac_sundress_1795025137222.jpg',
         Denim: '/src/assets/images/product_cargo_denim_1795025119053.jpg',
@@ -145,7 +163,10 @@ export function AdminDashboardView({
           uploadedAt: 'Just now',
           captionRaw: tgCaption.trim(),
         },
-        images: [imageByCategory[parsed.category]],
+        images: [
+          imageByCategory[parsed.category] ??
+            '/src/assets/images/product_berry_hoodie_set_1795025116571.jpg',
+        ],
         description: 'Uploaded via Telegram Bot as WebP to Cloudflare R2.',
         fabric: '100% Breathable Cotton Blend',
         care: 'Machine wash cold at 30°C.',
@@ -201,35 +222,89 @@ export function AdminDashboardView({
         {/* Top Bar */}
         <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
           <div className="space-y-1">
-            <div className="text-xs font-medium text-zinc-500">
-              {t.admin.kicker}
+            <div className="flex flex-wrap items-center gap-3 text-xs font-medium text-zinc-500">
+              <span>{t.admin.kicker}</span>
+              <span aria-hidden="true">·</span>
+              <span className={isLiveMode ? 'text-emerald-700 font-semibold' : 'text-zinc-500'}>
+                {isLiveMode ? t.admin.syncLiveBadge : t.admin.syncDemoBadge}
+              </span>
             </div>
             <h1 className="font-display text-2xl sm:text-3xl font-bold text-zinc-950 tracking-tight">
               {t.admin.title}
             </h1>
           </div>
 
-          <div className="flex items-center gap-1 p-1 bg-zinc-200/70 rounded-xl w-full md:w-auto overflow-x-auto no-scrollbar">
-            {[
-              { id: 'products' as const, label: t.admin.tabProducts(products.length) },
-              { id: 'orders' as const, label: t.admin.tabOrders(orders.length) },
-              { id: 'promos' as const, label: t.admin.tabPromos(promos.length) },
-            ].map((tab) => (
+          <div className="flex flex-wrap items-center gap-2 w-full md:w-auto">
+            {isLiveMode && onRefreshAdmin && (
               <button
-                key={tab.id}
                 type="button"
-                onClick={() => setActiveTab(tab.id)}
-                className={`px-4 py-2 min-h-[38px] rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
-                  activeTab === tab.id
-                    ? 'bg-white text-zinc-950 shadow-xs'
-                    : 'text-zinc-600 hover:text-zinc-950'
-                }`}
+                disabled={isSyncing}
+                onClick={onRefreshAdmin}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[38px] rounded-xl border border-zinc-200 bg-white hover:border-zinc-900 text-xs font-semibold text-zinc-800 whitespace-nowrap shrink-0 transition-colors cursor-pointer disabled:opacity-60"
               >
-                {tab.label}
+                <RefreshCw className={`w-3.5 h-3.5 ${isSyncing ? 'animate-spin' : ''}`} />
+                <span>{isSyncing ? t.admin.syncingBtn : t.admin.refreshBtn}</span>
               </button>
-            ))}
+            )}
+
+            <div className="flex items-center gap-1 p-1 bg-zinc-200/70 rounded-xl flex-1 md:flex-initial overflow-x-auto no-scrollbar">
+              {[
+                { id: 'products' as const, label: t.admin.tabProducts(products.length) },
+                { id: 'orders' as const, label: t.admin.tabOrders(orders.length) },
+                { id: 'promos' as const, label: t.admin.tabPromos(promos.length) },
+              ].map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setActiveTab(tab.id)}
+                  className={`px-4 py-2 min-h-[38px] rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                    activeTab === tab.id
+                      ? 'bg-white text-zinc-950 shadow-xs'
+                      : 'text-zinc-600 hover:text-zinc-950'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
           </div>
         </div>
+
+        {needsAdminKey && onUnlockAdminKey ? (
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (adminKeyInput.trim()) {
+                onUnlockAdminKey(adminKeyInput.trim());
+              }
+            }}
+            className="max-w-md mx-auto bg-white border border-zinc-200 rounded-2xl p-6 space-y-4 my-8"
+          >
+            <div className="flex items-center gap-2.5">
+              <KeyRound className="w-5 h-5 text-rose-600" />
+              <h2 className="font-display text-lg font-bold text-zinc-950">
+                {t.admin.adminKeyTitle}
+              </h2>
+            </div>
+            <p className="text-xs text-zinc-600 leading-relaxed">{t.admin.adminKeyDesc}</p>
+            <input
+              type="password"
+              required
+              value={adminKeyInput}
+              onChange={(e) => setAdminKeyInput(e.target.value)}
+              placeholder={t.admin.adminKeyPlaceholder}
+              className="w-full px-3 py-2.5 rounded-lg border border-zinc-200 font-mono text-sm focus:border-zinc-900 focus:outline-none"
+            />
+            {adminKeyError && <p className="text-xs font-medium text-rose-600">{adminKeyError}</p>}
+            <button
+              type="submit"
+              className="w-full py-2.5 rounded-xl bg-zinc-900 hover:bg-rose-600 text-white text-sm font-semibold transition-colors cursor-pointer"
+            >
+              {t.admin.adminKeySubmit}
+            </button>
+          </form>
+        ) : (
+          <>
 
         {/* Analytics Summary Cards */}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
@@ -304,14 +379,16 @@ export function AdminDashboardView({
                 </div>
               </div>
 
-              <button
-                type="button"
-                onClick={() => setShowTgForm((prev) => !prev)}
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-zinc-900 hover:bg-rose-600 text-white text-xs font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer"
-              >
-                <Send className="w-3.5 h-3.5" />
-                <span>{t.admin.simulateTelegram}</span>
-              </button>
+              {!isLiveMode && (
+                <button
+                  type="button"
+                  onClick={() => setShowTgForm((prev) => !prev)}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-zinc-900 hover:bg-rose-600 text-white text-xs font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+                >
+                  <Send className="w-3.5 h-3.5" />
+                  <span>{t.admin.simulateTelegram}</span>
+                </button>
+              )}
             </div>
 
             {showTgForm && (
@@ -801,6 +878,8 @@ export function AdminDashboardView({
               </div>
             </div>
           </div>
+        )}
+          </>
         )}
       </div>
     </div>

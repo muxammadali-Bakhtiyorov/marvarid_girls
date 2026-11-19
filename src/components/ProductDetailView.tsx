@@ -11,7 +11,7 @@ import {
 import { AGE_SIZE_SPECS } from '../data/initialStoreData';
 import { getLocalizedProductText, TRANSLATIONS, type Language } from '../i18n/translations';
 import type { AgeSizeKey, Product, ProductCategory } from '../types/store';
-import { formatUZS } from '../utils/format';
+import { formatUZS, normalizeCategoryKey } from '../utils/format';
 import { SafeImage } from './SafeImage';
 
 interface ProductDetailViewProps {
@@ -38,7 +38,8 @@ export function ProductDetailView({
   const [selectedSize, setSelectedSize] = useState<AgeSizeKey>('10-11y');
 
   const categoryLabel = (cat: ProductCategory): string => {
-    switch (cat) {
+    const normalized = normalizeCategoryKey(cat);
+    switch (normalized) {
       case 'Hoodies':
         return t.nav.hoodies;
       case 'Dresses':
@@ -47,6 +48,8 @@ export function ProductDetailView({
         return t.nav.denim;
       case 'Sets':
         return t.nav.sets;
+      default:
+        return cat;
     }
   };
 
@@ -60,9 +63,9 @@ export function ProductDetailView({
 
   const localized = getLocalizedProductText(product.id, lang, {
     title: product.title,
-    description: product.description,
-    fabric: product.fabric,
-    care: product.care,
+    description: product.description || t.pdp.defaultDescription,
+    fabric: product.fabric || t.pdp.defaultFabric,
+    care: product.care || t.pdp.defaultCare,
   });
 
   const currentStock = product.ageSizes[selectedSize] ?? 0;

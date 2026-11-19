@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { CheckCircle2, AlertCircle } from 'lucide-react';
 import { AdminDashboardView } from './components/AdminDashboardView';
 import { CartDrawer } from './components/CartDrawer';
@@ -26,6 +26,22 @@ import type {
   ProductStatus,
   PromoCode,
 } from './types/store';
+import {
+  AdminAuthError,
+  CONFIGURED_API_URL,
+  createAdminPromo,
+  createOrderApi,
+  fetchActivePromos,
+  fetchAdminOrders,
+  fetchAdminProducts,
+  fetchAdminPromos,
+  fetchPublishedProducts,
+  probeSameOriginProducts,
+  toggleAdminPromo,
+  updateAdminOrderStatus,
+  updateAdminProduct,
+} from './utils/api';
+import { normalizeCategoryKey } from './utils/format';
 
 interface ToastState {
   message: string;
@@ -33,6 +49,7 @@ interface ToastState {
 }
 
 const LANG_STORAGE_KEY = 'marvarid_lang';
+const ADMIN_KEY_STORAGE_KEY = 'marvarid_admin_key';
 
 function getInitialLanguage(): Language {
   try {
@@ -46,6 +63,14 @@ function getInitialLanguage(): Language {
   return 'ru';
 }
 
+function getInitialAdminKey(): string {
+  try {
+    return window.sessionStorage.getItem(ADMIN_KEY_STORAGE_KEY) ?? '';
+  } catch {
+    return '';
+  }
+}
+
 export default function App() {
   const [lang, setLang] = useState<Language>(getInitialLanguage);
   const [activeRoute, setActiveRoute] = useState<ActiveRoute>('storefront');
@@ -56,13 +81,29 @@ export default function App() {
   const [selectedAge, setSelectedAge] = useState<AgeSizeKey | 'All'>('All');
   const [searchQuery, setSearchQuery] = useState('');
 
+  // Backend integration state
+  const [apiBaseUrl, setApiBaseUrl] = useState<string | null>(() =>
+    CONFIGURED_API_URL !== '' ? CONFIGURED_API_URL : null,
+  );
+  const [isCatalogLoading, setIsCatalogLoading] = useState<boolean>(CONFIGURED_API_URL !== '');
+  const [isAdminSyncing, setIsAdminSyncing] = useState(false);
+  const [adminKey, setAdminKey] = useState<string>(getInitialAdminKey);
+  const [needsAdminKey, setNeedsAdminKey] = useState(false);
+  const [adminKeyError, setAdminKeyError] = useState('');
+
   // Store state
-  const [products, setProducts] = useState<Product[]>(INITIAL_PRODUCTS);
-  const [orders, setOrders] = useState<Order[]>(INITIAL_ORDERS);
+  const [products, setProducts] = useState<Product[]>(() =>
+    CONFIGURED_API_URL !== '' ? [] : INITIAL_PRODUCTS,
+  );
+  const [orders, setOrders] = useState<Order[]>(() =>
+    CONFIGURED_API_URL !== '' ? [] : INITIAL_ORDERS,
+  );
   const [promos, setPromos] = useState<PromoCode[]>(INITIAL_PROMOS);
-  const [cart, setCart] = useState<CartItem[]>([
-    { productId: INITIAL_PRODUCTS[0].id, size: '10-11y', quantity: 1 },
-  ]);
+  const [cart, setCart] = useState<CartItem[]>(() =>
+    CONFIGURED_API_URL !== ''
+      ? []
+      : [{ productId: INITIAL_PRODUCTS[0].id, size: '10-11y', quantity: 1 }],
+  );
 
   // Drawers & Modals
   const [isBagOpen, setIsBagOpen] = useState(false);
@@ -70,6 +111,7 @@ export default function App() {
   const [toast, setToast] = useState<ToastState | null>(null);
 
   const t = TRANSLATIONS[lang];
+  const isLiveMode = apiBaseUrl !== null;
 
   useEffect(() => {
     document.documentElement.lang = lang;
@@ -80,11 +122,115 @@ export default function App() {
     }
   }, [lang]);
 
-  const showToast = (message: string, tone: 'success' | 'error' = 'success') => {
+  const showToast = useCallback((message: string, tone: 'success' | 'error' = 'success') => {
     setToast({ message, tone });
     window.setTimeout(() => {
       setToast((current) => (current?.message === message ? null : current));
-    }, 3000);
+    }, 3200);
+  }, []);
+
+  // Load initial catalog from Render/Supabase (explicit VITE_API_URL or same-origin Render host)
+  useEffect(() => {
+    let cancelled = false;
+
+    async function bootstrapCatalog() {
+      if (CONFIGURED_API_URL !== '') {
+        setIsCatalogLoading(true);
+        try {
+          const [liveProducts, livePromos] = await Promise.all([
+            fetchPublishedProducts(CONFIGURED_API_URL),
+            fetchActivePromos(CONFIGURED_API_URL),
+          ]);
+          if (cancelled) return;
+          setProducts(liveProducts);
+          if (livePromos.length > 0) setPromos(livePromos);
+          if (liveProducts[0]) setSelectedProductId(liveProducts[0].id);
+        } catch (err) {
+          if (!cancelled) {
+            const msg = err instanceof Error ? err.message : 'Backend unavailable';
+            showToast(TRANSLATIONS[lang].toasts.syncError(msg), 'error');
+          }
+        } finally {
+          if (!cancelled) setIsCatalogLoading(false);
+        }
+        return;
+      }
+
+      // If VITE_API_URL is blank, probe same-origin /api/products (supports single-host Render deploy)
+      const sameOriginProducts = await probeSameOriginProducts();
+      if (cancelled || !sameOriginProducts) return;
+
+      setApiBaseUrl('');
+      setProducts(sameOriginProducts);
+      setOrders([]);
+      setCart([]);
+      if (sameOriginProducts[0]) setSelectedProductId(sameOriginProducts[0].id);
+
+      try {
+        const livePromos = await fetchActivePromos('');
+        if (!cancelled && livePromos.length > 0) setPromos(livePromos);
+      } catch {
+        // ignore promo fallback error
+      }
+    }
+
+    void bootstrapCatalog();
+    return () => {
+      cancelled = true;
+    };
+  }, [showToast]); // run once on mount; lang intentionally omitted to avoid refetching on language switch
+
+  const syncAdminData = useCallback(
+    async (baseUrl: string, keyToUse: string, notifySuccess = false) => {
+      setIsAdminSyncing(true);
+      try {
+        const [adminProducts, adminOrders, adminPromos] = await Promise.all([
+          fetchAdminProducts(baseUrl, keyToUse),
+          fetchAdminOrders(baseUrl, keyToUse),
+          fetchAdminPromos(baseUrl, keyToUse),
+        ]);
+        setProducts(adminProducts);
+        setOrders(adminOrders);
+        setPromos(adminPromos);
+        setNeedsAdminKey(false);
+        setAdminKeyError('');
+        if (notifySuccess) {
+          showToast(TRANSLATIONS[lang].toasts.synced);
+        }
+      } catch (err) {
+        if (err instanceof AdminAuthError) {
+          setNeedsAdminKey(true);
+          if (keyToUse) {
+            setAdminKeyError(TRANSLATIONS[lang].admin.adminKeyInvalid);
+          }
+        } else {
+          const msg = err instanceof Error ? err.message : 'Sync failed';
+          showToast(TRANSLATIONS[lang].toasts.syncError(msg), 'error');
+        }
+      } finally {
+        setIsAdminSyncing(false);
+      }
+    },
+    [lang, showToast],
+  );
+
+  // Sync admin data whenever entering Admin route in live mode
+  useEffect(() => {
+    if (activeRoute === 'admin' && apiBaseUrl !== null) {
+      void syncAdminData(apiBaseUrl, adminKey);
+    }
+  }, [activeRoute, apiBaseUrl, adminKey, syncAdminData]);
+
+  const handleUnlockAdminKey = (key: string) => {
+    setAdminKey(key);
+    try {
+      window.sessionStorage.setItem(ADMIN_KEY_STORAGE_KEY, key);
+    } catch {
+      // ignore storage errors
+    }
+    if (apiBaseUrl !== null) {
+      void syncAdminData(apiBaseUrl, key, true);
+    }
   };
 
   // Published products matching storefront filters (searchable in any language)
@@ -96,7 +242,10 @@ export default function App() {
         if (!product.originalPriceUzs || product.originalPriceUzs <= product.priceUzs) {
           return false;
         }
-      } else if (selectedCategory !== 'All' && product.category !== selectedCategory) {
+      } else if (
+        selectedCategory !== 'All' &&
+        normalizeCategoryKey(product.category) !== selectedCategory
+      ) {
         return false;
       }
 
@@ -212,7 +361,7 @@ export default function App() {
     );
   };
 
-  const handlePlaceOrder = (payload: {
+  const handlePlaceOrder = async (payload: {
     customerName: string;
     phone: string;
     deliveryMethod: DeliveryMethod;
@@ -221,7 +370,36 @@ export default function App() {
     promoCode?: string;
     discountUzs: number;
     totalUzs: number;
-  }): Order => {
+  }): Promise<Order> => {
+    if (apiBaseUrl !== null) {
+      const createdOrder = await createOrderApi(apiBaseUrl, {
+        customerName: payload.customerName,
+        phone: payload.phone,
+        deliveryMethod: payload.deliveryMethod,
+        address: payload.address,
+        paymentProvider: payload.paymentProvider,
+        promoCode: payload.promoCode,
+        items: cart,
+      });
+
+      setProducts((prev) =>
+        prev.map((product) => {
+          const matchingItems = createdOrder.items.filter((oi) => oi.productId === product.id);
+          if (matchingItems.length === 0) return product;
+          const nextSizes = { ...product.ageSizes };
+          for (const item of matchingItems) {
+            nextSizes[item.size] = Math.max(0, (nextSizes[item.size] ?? 0) - item.quantity);
+          }
+          return { ...product, ageSizes: nextSizes };
+        }),
+      );
+
+      setOrders((prev) => [createdOrder, ...prev]);
+      setCart([]);
+      showToast(t.toasts.orderCreated(createdOrder.id.slice(0, 8)));
+      return createdOrder;
+    }
+
     const now = new Date();
     const timestamp = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(
       now.getDate(),
@@ -277,10 +455,25 @@ export default function App() {
   };
 
   // Admin handlers
-  const handleUpdateProductStatus = (productId: string, status: ProductStatus) => {
+  const handleUpdateProductStatus = async (productId: string, status: ProductStatus) => {
+    const previous = products.find((p) => p.id === productId);
     setProducts((prev) =>
       prev.map((p) => (p.id === productId ? { ...p, status } : p)),
     );
+
+    if (apiBaseUrl !== null) {
+      try {
+        const updated = await updateAdminProduct(apiBaseUrl, productId, { status }, adminKey);
+        setProducts((prev) => prev.map((p) => (p.id === productId ? updated : p)));
+      } catch (err) {
+        if (previous) {
+          setProducts((prev) => prev.map((p) => (p.id === productId ? previous : p)));
+        }
+        showToast(t.toasts.syncError(err instanceof Error ? err.message : 'Update failed'), 'error');
+        return;
+      }
+    }
+
     const localizedStatus =
       status === 'draft'
         ? t.admin.statusDraft
@@ -290,20 +483,34 @@ export default function App() {
     showToast(t.toasts.statusUpdated(localizedStatus));
   };
 
-  const handleAdjustStock = (productId: string, size: AgeSizeKey, delta: number) => {
+  const handleAdjustStock = async (productId: string, size: AgeSizeKey, delta: number) => {
+    const target = products.find((p) => p.id === productId);
+    if (!target) return;
+
+    const current = target.ageSizes[size] ?? 0;
+    const nextSizes: Record<AgeSizeKey, number> = {
+      ...target.ageSizes,
+      [size]: Math.max(0, current + delta),
+    };
+
     setProducts((prev) =>
-      prev.map((p) => {
-        if (p.id !== productId) return p;
-        const current = p.ageSizes[size] ?? 0;
-        return {
-          ...p,
-          ageSizes: {
-            ...p.ageSizes,
-            [size]: Math.max(0, current + delta),
-          },
-        };
-      }),
+      prev.map((p) => (p.id === productId ? { ...p, ageSizes: nextSizes } : p)),
     );
+
+    if (apiBaseUrl !== null) {
+      try {
+        const updated = await updateAdminProduct(
+          apiBaseUrl,
+          productId,
+          { ageSizes: nextSizes },
+          adminKey,
+        );
+        setProducts((prev) => prev.map((p) => (p.id === productId ? updated : p)));
+      } catch (err) {
+        setProducts((prev) => prev.map((p) => (p.id === productId ? target : p)));
+        showToast(t.toasts.syncError(err instanceof Error ? err.message : 'Stock update failed'), 'error');
+      }
+    }
   };
 
   const handleAddTelegramDraft = (product: Product) => {
@@ -311,28 +518,78 @@ export default function App() {
     showToast(t.toasts.draftAdded(product.title));
   };
 
-  const handleUpdateOrderStatus = (orderId: string, status: OrderStatus) => {
+  const handleUpdateOrderStatus = async (orderId: string, status: OrderStatus) => {
+    const previous = orders.find((o) => o.id === orderId);
     setOrders((prev) =>
       prev.map((o) => (o.id === orderId ? { ...o, status } : o)),
     );
+
+    if (apiBaseUrl !== null) {
+      try {
+        const updated = await updateAdminOrderStatus(apiBaseUrl, orderId, status, adminKey);
+        setOrders((prev) => prev.map((o) => (o.id === orderId ? updated : o)));
+      } catch (err) {
+        if (previous) {
+          setOrders((prev) => prev.map((o) => (o.id === orderId ? previous : o)));
+        }
+        showToast(t.toasts.syncError(err instanceof Error ? err.message : 'Order update failed'), 'error');
+        return;
+      }
+    }
+
     const localizedStatus =
       status === 'pending'
         ? t.admin.orderPending
         : status === 'paid'
         ? t.admin.orderPaid
         : t.admin.orderShipped;
-    showToast(t.toasts.orderStatusUpdated(orderId, localizedStatus));
+    showToast(t.toasts.orderStatusUpdated(orderId.slice(0, 8), localizedStatus));
   };
 
-  const handleCreatePromo = (promo: PromoCode) => {
+  const handleCreatePromo = async (promo: PromoCode) => {
+    if (apiBaseUrl !== null) {
+      try {
+        const created = await createAdminPromo(
+          apiBaseUrl,
+          {
+            code: promo.code,
+            type: promo.type,
+            value: promo.value,
+            expiresAt: promo.expiresAt,
+            description: promo.description,
+          },
+          adminKey,
+        );
+        setPromos((prev) => [created, ...prev]);
+        showToast(t.toasts.promoActivated(created.code));
+      } catch (err) {
+        showToast(t.toasts.syncError(err instanceof Error ? err.message : 'Promo failed'), 'error');
+      }
+      return;
+    }
+
     setPromos((prev) => [promo, ...prev]);
     showToast(t.toasts.promoActivated(promo.code));
   };
 
-  const handleTogglePromo = (promoId: string) => {
+  const handleTogglePromo = async (promoId: string) => {
+    const target = promos.find((p) => p.id === promoId);
+    if (!target) return;
+    const nextActive = !target.active;
+
     setPromos((prev) =>
-      prev.map((p) => (p.id === promoId ? { ...p, active: !p.active } : p)),
+      prev.map((p) => (p.id === promoId ? { ...p, active: nextActive } : p)),
     );
+
+    if (apiBaseUrl !== null) {
+      try {
+        const updated = await toggleAdminPromo(apiBaseUrl, promoId, nextActive, adminKey);
+        setPromos((prev) => prev.map((p) => (p.id === promoId ? updated : p)));
+      } catch (err) {
+        setPromos((prev) => prev.map((p) => (p.id === promoId ? target : p)));
+        showToast(t.toasts.syncError(err instanceof Error ? err.message : 'Promo toggle failed'), 'error');
+      }
+    }
   };
 
   return (
@@ -356,6 +613,8 @@ export default function App() {
             selectedCategory={selectedCategory}
             selectedAge={selectedAge}
             searchQuery={searchQuery}
+            isLoading={isCatalogLoading}
+            isLiveMode={isLiveMode}
             onSelectCategory={setSelectedCategory}
             onSelectAge={setSelectedAge}
             onSearchChange={setSearchQuery}
@@ -383,12 +642,32 @@ export default function App() {
             products={products}
             orders={orders}
             promos={promos}
-            onUpdateProductStatus={handleUpdateProductStatus}
-            onAdjustStock={handleAdjustStock}
+            isLiveMode={isLiveMode}
+            isSyncing={isAdminSyncing}
+            needsAdminKey={needsAdminKey}
+            adminKeyError={adminKeyError}
+            onUnlockAdminKey={handleUnlockAdminKey}
+            onRefreshAdmin={() => {
+              if (apiBaseUrl !== null) {
+                void syncAdminData(apiBaseUrl, adminKey, true);
+              }
+            }}
+            onUpdateProductStatus={(id, status) => {
+              void handleUpdateProductStatus(id, status);
+            }}
+            onAdjustStock={(id, size, delta) => {
+              void handleAdjustStock(id, size, delta);
+            }}
             onAddTelegramDraft={handleAddTelegramDraft}
-            onUpdateOrderStatus={handleUpdateOrderStatus}
-            onCreatePromo={handleCreatePromo}
-            onTogglePromo={handleTogglePromo}
+            onUpdateOrderStatus={(id, status) => {
+              void handleUpdateOrderStatus(id, status);
+            }}
+            onCreatePromo={(promo) => {
+              void handleCreatePromo(promo);
+            }}
+            onTogglePromo={(id) => {
+              void handleTogglePromo(id);
+            }}
             onViewProductInStore={handleOpenProduct}
           />
         )}

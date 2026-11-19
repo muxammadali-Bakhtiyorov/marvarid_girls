@@ -78,7 +78,9 @@
  */
 
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import type { Server } from 'node:http';
+import path from 'node:path';
 import express, {
   type NextFunction,
   type Request,
@@ -127,6 +129,8 @@ interface AppConfig {
   paymeKey: string | undefined;
   clickSecretKey: string | undefined;
   clickServiceId: string | undefined;
+  allowedOrigin: string | undefined;
+  adminApiKey: string | undefined;
 }
 
 const config: AppConfig = {
@@ -144,6 +148,8 @@ const config: AppConfig = {
   paymeKey: optionalEnv('PAYME_KEY'),
   clickSecretKey: optionalEnv('CLICK_SECRET_KEY'),
   clickServiceId: optionalEnv('CLICK_SERVICE_ID'),
+  allowedOrigin: optionalEnv('ALLOWED_ORIGIN'),
+  adminApiKey: optionalEnv('ADMIN_API_KEY'),
 };
 
 if (!config.r2PublicUrl) {
@@ -1128,10 +1134,493 @@ app.disable('x-powered-by');
 app.use(express.json({ limit: '2mb' })); // Telegram + Payme (JSON)
 app.use(express.urlencoded({ extended: false, limit: '1mb' })); // Click (form-encoded)
 
+// CORS for Vercel frontend & local dev
+app.use((req: Request, res: Response, next: NextFunction) => {
+  const origin = req.header('origin');
+  if (config.allowedOrigin) {
+    const allowedList = config.allowedOrigin
+      .split(',')
+      .map((o) => o.trim().replace(/\/+$/, ''))
+      .filter(Boolean);
+    const normalizedReqOrigin = origin?.replace(/\/+$/, '');
+    if (normalizedReqOrigin && allowedList.includes(normalizedReqOrigin)) {
+      res.setHeader('Access-Control-Allow-Origin', origin as string);
+    } else if (allowedList.length > 0) {
+      res.setHeader('Access-Control-Allow-Origin', allowedList[0]);
+    }
+  } else if (origin) {
+    res.setHeader('Access-Control-Allow-Origin', origin);
+  } else {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+  }
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, DELETE, OPTIONS');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, x-admin-key');
+  if (req.method === 'OPTIONS') {
+    res.status(204).end();
+    return;
+  }
+  next();
+});
+
+/** Admin auth guard: enforced when ADMIN_API_KEY env var is set. */
+const requireAdmin: RequestHandler = (req, res, next) => {
+  if (!config.adminApiKey) {
+    next();
+    return;
+  }
+  const headerKey = req.header('x-admin-key') ?? '';
+  const bearer = req.header('authorization') ?? '';
+  const token = bearer.startsWith('Bearer ') ? bearer.slice(7).trim() : headerKey.trim();
+  if (!token || !safeEqual(token, config.adminApiKey)) {
+    res.status(401).json({ ok: false, error: 'Unauthorized: invalid admin key' });
+    return;
+  }
+  next();
+};
+
+const DEFAULT_PROMOS = [
+  {
+    id: 'promo-1',
+    code: 'SCHOOL15',
+    type: 'percent',
+    value: 15,
+    expires_at: '2026-12-31',
+    active: true,
+    description: '15% off Back to School essentials',
+  },
+  {
+    id: 'promo-2',
+    code: 'MARVARID50',
+    type: 'fixed',
+    value: 50000,
+    expires_at: '2026-12-15',
+    active: true,
+    description: '50 000 UZS off any order over 200 000 UZS',
+  },
+];
+
 /** Liveness probe. */
 app.get('/health', (_req: Request, res: Response) => {
   res.status(200).json({ ok: true, service: 'marvarid-girls-backend' });
 });
+
+// =============================================================================
+// STOREFRONT & ADMIN API ROUTES
+// =============================================================================
+
+/** Public catalog: returns all published products from Supabase. */
+app.get(
+  '/api/products',
+  asyncHandler(async (_req, res) => {
+    const { data, error } = await supabase
+      .from('products')
+      .select('id,title,price_uzs,age_sizes,category,images,status,created_at')
+      .eq('status', 'published')
+      .order('created_at', { ascending: false });
+
+    if (error) {
+      throw new Error(`Supabase products query failed: ${error.message}`);
+    }
+    res.status(200).json({ ok: true, products: data ?? [] });
+  }),
+);
+
+/** Public active promo codes (falls back to built-in promos if table not created yet). */
+app.get(
+  '/api/promos',
+  asyncHandler(async (_req, res) => {
+    const { data, error } = await supabase
+      .from('promo_codes')
+      .select('id,code,type,value,expires_at,active,description')
+      .eq('active', true)
+      .order('created_at', { ascending: false });
+
+    if (error) {
+      res.status(200).json({ ok: true, promos: DEFAULT_PROMOS });
+      return;
+    }
+    res.status(200).json({ ok: true, promos: data ?? [] });
+  }),
+);
+
+/** Public checkout: creates a pending order in Supabase and deducts stock. */
+app.post(
+  '/api/orders',
+  asyncHandler(async (req, res) => {
+    const body = isRecord(req.body) ? req.body : {};
+    const customerName = typeof body.customerName === 'string' ? body.customerName.trim() : '';
+    const phone = typeof body.phone === 'string' ? body.phone.trim() : '';
+    const deliveryMethod = body.deliveryMethod === 'pickup' ? 'pickup' : 'courier';
+    const address = typeof body.address === 'string' ? body.address.trim() : '';
+    const paymentProvider = typeof body.paymentProvider === 'string' ? body.paymentProvider : 'Click';
+    const promoCode = typeof body.promoCode === 'string' ? body.promoCode.trim().toUpperCase() : undefined;
+    const rawItems = Array.isArray(body.items) ? body.items : [];
+
+    if (rawItems.length === 0) {
+      res.status(400).json({ ok: false, error: 'Cart is empty' });
+      return;
+    }
+
+    const requestedItems = rawItems
+      .filter(isRecord)
+      .map((item) => ({
+        productId: String(item.productId ?? ''),
+        size: String(item.size ?? '').toLowerCase(),
+        quantity: Math.max(1, Math.floor(Number(item.quantity ?? 1))),
+      }))
+      .filter((item) => item.productId !== '' && item.size !== '');
+
+    const productIds = [...new Set(requestedItems.map((i) => i.productId))];
+    const { data: dbProducts, error: prodErr } = await supabase
+      .from('products')
+      .select('id,title,price_uzs,age_sizes,status')
+      .in('id', productIds);
+
+    if (prodErr || !dbProducts) {
+      throw new Error(`Supabase order product lookup failed: ${prodErr?.message ?? 'no data'}`);
+    }
+
+    const productMap = new Map(
+      (dbProducts as ProductRow[]).map((p) => [p.id, p]),
+    );
+
+    let subtotalUzs = 0;
+    const verifiedItems: Array<{
+      productId: string;
+      title: string;
+      size: string;
+      quantity: number;
+      priceUzs: number;
+    }> = [];
+
+    for (const reqItem of requestedItems) {
+      const prod = productMap.get(reqItem.productId);
+      if (!prod || prod.status !== 'published') {
+        res.status(400).json({ ok: false, error: 'One or more products are unavailable' });
+        return;
+      }
+      const available = Number(prod.age_sizes[reqItem.size] ?? 0);
+      if (available < reqItem.quantity) {
+        res.status(409).json({
+          ok: false,
+          error: `Insufficient stock for ${prod.title} (${reqItem.size})`,
+        });
+        return;
+      }
+      subtotalUzs += Number(prod.price_uzs) * reqItem.quantity;
+      verifiedItems.push({
+        productId: prod.id,
+        title: prod.title,
+        size: reqItem.size,
+        quantity: reqItem.quantity,
+        priceUzs: Number(prod.price_uzs),
+      });
+    }
+
+    // Promo calculation
+    let discountUzs = 0;
+    if (promoCode) {
+      let activePromo: { type: string; value: number; active: boolean } | undefined;
+      const { data: promoRow, error: promoErr } = await supabase
+        .from('promo_codes')
+        .select('type,value,active')
+        .eq('code', promoCode)
+        .eq('active', true)
+        .maybeSingle();
+
+      if (!promoErr && promoRow) {
+        activePromo = promoRow as { type: string; value: number; active: boolean };
+      } else {
+        activePromo = DEFAULT_PROMOS.find((p) => p.code === promoCode && p.active);
+      }
+
+      if (activePromo) {
+        discountUzs =
+          activePromo.type === 'percent'
+            ? Math.round((subtotalUzs * Number(activePromo.value)) / 100)
+            : Math.min(Number(activePromo.value), subtotalUzs);
+      }
+    }
+
+    const deliveryFeeUzs = deliveryMethod === 'courier' ? 25000 : 0;
+    const totalUzs = Math.max(0, subtotalUzs - discountUzs + deliveryFeeUzs);
+
+    // Insert order (gracefully fallback if extended columns haven't been migrated yet)
+    const fullPayload = {
+      total_uzs: totalUzs,
+      status: 'pending',
+      payment_provider: paymentProvider.toLowerCase(),
+      customer_name: customerName || 'Customer',
+      phone,
+      delivery_method: deliveryMethod,
+      address,
+      promo_code: promoCode ?? null,
+      discount_uzs: discountUzs,
+      items: verifiedItems,
+    };
+
+    let insertedOrder: Record<string, unknown> | null = null;
+    const { data: orderData, error: orderErr } = await supabase
+      .from('orders')
+      .insert(fullPayload)
+      .select('*')
+      .single();
+
+    if (orderErr) {
+      // Fallback to minimal schema from initial SQL if extended columns don't exist
+      const { data: fallbackOrder, error: fallbackErr } = await supabase
+        .from('orders')
+        .insert({
+          total_uzs: totalUzs,
+          status: 'pending',
+          payment_provider: paymentProvider.toLowerCase(),
+        })
+        .select('*')
+        .single();
+
+      if (fallbackErr || !fallbackOrder) {
+        throw new Error(`Supabase order insert failed: ${fallbackErr?.message ?? orderErr.message}`);
+      }
+      insertedOrder = fallbackOrder as Record<string, unknown>;
+    } else {
+      insertedOrder = orderData as Record<string, unknown>;
+    }
+
+    // Deduct stock per ordered product/size
+    for (const item of verifiedItems) {
+      const prod = productMap.get(item.productId);
+      if (!prod) continue;
+      const updatedSizes = {
+        ...prod.age_sizes,
+        [item.size]: Math.max(0, Number(prod.age_sizes[item.size] ?? 0) - item.quantity),
+      };
+      await supabase
+        .from('products')
+        .update({ age_sizes: updatedSizes })
+        .eq('id', prod.id);
+      prod.age_sizes = updatedSizes;
+    }
+
+    res.status(201).json({
+      ok: true,
+      order: {
+        ...insertedOrder,
+        customer_name: insertedOrder.customer_name ?? (customerName || 'Customer'),
+        phone: insertedOrder.phone ?? phone,
+        delivery_method: insertedOrder.delivery_method ?? deliveryMethod,
+        address: insertedOrder.address ?? address,
+        promo_code: insertedOrder.promo_code ?? promoCode ?? null,
+        discount_uzs: insertedOrder.discount_uzs ?? discountUzs,
+        items: insertedOrder.items ?? verifiedItems,
+      },
+    });
+  }),
+);
+
+/** Admin: list ALL products (including Telegram drafts and archived). */
+app.get(
+  '/api/admin/products',
+  requireAdmin,
+  asyncHandler(async (_req, res) => {
+    const { data, error } = await supabase
+      .from('products')
+      .select('id,title,price_uzs,age_sizes,category,images,status,created_at')
+      .order('created_at', { ascending: false });
+
+    if (error) {
+      throw new Error(`Supabase admin products query failed: ${error.message}`);
+    }
+    res.status(200).json({ ok: true, products: data ?? [] });
+  }),
+);
+
+/** Admin: update product status, stock, title, price, or category. */
+app.patch(
+  '/api/admin/products/:id',
+  requireAdmin,
+  asyncHandler(async (req, res) => {
+    const productId = String(req.params.id ?? '');
+    const body = isRecord(req.body) ? req.body : {};
+    const patch: Record<string, unknown> = {};
+
+    if (
+      body.status === 'draft' ||
+      body.status === 'published' ||
+      body.status === 'archived'
+    ) {
+      patch.status = body.status;
+    }
+    if (isRecord(body.ageSizes)) {
+      patch.age_sizes = body.ageSizes;
+    }
+    if (typeof body.title === 'string' && body.title.trim() !== '') {
+      patch.title = body.title.trim();
+    }
+    if (typeof body.category === 'string' && body.category.trim() !== '') {
+      patch.category = body.category.trim();
+    }
+    if (typeof body.priceUzs === 'number' && Number.isSafeInteger(body.priceUzs) && body.priceUzs > 0) {
+      patch.price_uzs = body.priceUzs;
+    }
+
+    if (Object.keys(patch).length === 0) {
+      res.status(400).json({ ok: false, error: 'No valid update fields provided' });
+      return;
+    }
+
+    const { data, error } = await supabase
+      .from('products')
+      .update(patch)
+      .eq('id', productId)
+      .select('id,title,price_uzs,age_sizes,category,images,status,created_at')
+      .single();
+
+    if (error || !data) {
+      res.status(404).json({ ok: false, error: error?.message ?? 'Product not found' });
+      return;
+    }
+
+    res.status(200).json({ ok: true, product: data });
+  }),
+);
+
+/** Admin: list all orders. */
+app.get(
+  '/api/admin/orders',
+  requireAdmin,
+  asyncHandler(async (_req, res) => {
+    const { data, error } = await supabase
+      .from('orders')
+      .select('*')
+      .order('created_at', { ascending: false });
+
+    if (error) {
+      throw new Error(`Supabase admin orders query failed: ${error.message}`);
+    }
+    res.status(200).json({ ok: true, orders: data ?? [] });
+  }),
+);
+
+/** Admin: update order status. */
+app.patch(
+  '/api/admin/orders/:id',
+  requireAdmin,
+  asyncHandler(async (req, res) => {
+    const orderId = String(req.params.id ?? '');
+    const body = isRecord(req.body) ? req.body : {};
+    const status = body.status;
+    const allowed = ['pending', 'processing', 'paid', 'shipped', 'cancelled', 'refunded'];
+    if (typeof status !== 'string' || !allowed.includes(status)) {
+      res.status(400).json({ ok: false, error: 'Invalid order status' });
+      return;
+    }
+
+    const { data, error } = await supabase
+      .from('orders')
+      .update({ status })
+      .eq('id', orderId)
+      .select('*')
+      .single();
+
+    if (error || !data) {
+      res.status(400).json({ ok: false, error: error?.message ?? 'Order update failed' });
+      return;
+    }
+
+    res.status(200).json({ ok: true, order: data });
+  }),
+);
+
+/** Admin: list/create/toggle promo codes. */
+app.get(
+  '/api/admin/promos',
+  requireAdmin,
+  asyncHandler(async (_req, res) => {
+    const { data, error } = await supabase
+      .from('promo_codes')
+      .select('id,code,type,value,expires_at,active,description')
+      .order('created_at', { ascending: false });
+
+    if (error) {
+      res.status(200).json({ ok: true, promos: DEFAULT_PROMOS, storage: 'memory' });
+      return;
+    }
+    res.status(200).json({ ok: true, promos: data ?? [], storage: 'supabase' });
+  }),
+);
+
+app.post(
+  '/api/admin/promos',
+  requireAdmin,
+  asyncHandler(async (req, res) => {
+    const body = isRecord(req.body) ? req.body : {};
+    const code = typeof body.code === 'string' ? body.code.trim().toUpperCase() : '';
+    const type = body.type === 'fixed' ? 'fixed' : 'percent';
+    const value = Number(body.value ?? 0);
+    const expiresAt = typeof body.expiresAt === 'string' ? body.expiresAt : '2026-12-31';
+    const description =
+      typeof body.description === 'string'
+        ? body.description
+        : type === 'percent'
+        ? `${value}% off`
+        : `${value} UZS off`;
+
+    if (!code || !Number.isFinite(value) || value <= 0) {
+      res.status(400).json({ ok: false, error: 'Invalid promo code payload' });
+      return;
+    }
+
+    const { data, error } = await supabase
+      .from('promo_codes')
+      .insert({
+        code,
+        type,
+        value,
+        expires_at: expiresAt,
+        active: true,
+        description,
+      })
+      .select('id,code,type,value,expires_at,active,description')
+      .single();
+
+    if (error || !data) {
+      res.status(400).json({
+        ok: false,
+        error: error?.message ?? 'Create promo_codes table in Supabase first',
+      });
+      return;
+    }
+
+    res.status(201).json({ ok: true, promo: data });
+  }),
+);
+
+app.patch(
+  '/api/admin/promos/:id',
+  requireAdmin,
+  asyncHandler(async (req, res) => {
+    const promoId = String(req.params.id ?? '');
+    const body = isRecord(req.body) ? req.body : {};
+    if (typeof body.active !== 'boolean') {
+      res.status(400).json({ ok: false, error: 'Missing active boolean' });
+      return;
+    }
+
+    const { data, error } = await supabase
+      .from('promo_codes')
+      .update({ active: body.active })
+      .eq('id', promoId)
+      .select('id,code,type,value,expires_at,active,description')
+      .single();
+
+    if (error || !data) {
+      res.status(404).json({ ok: false, error: error?.message ?? 'Promo not found' });
+      return;
+    }
+
+    res.status(200).json({ ok: true, promo: data });
+  }),
+);
 
 /**
  * Telegram webhook.
@@ -1220,6 +1709,23 @@ app.post(
     res.status(400).json({ ok: false, error: 'Unrecognized payment payload' });
   }),
 );
+
+// ---- Optional static frontend hosting (for single-host Render deploys) ------
+const frontendDistDir = [
+  path.resolve(__dirname, '../../dist'),
+  path.resolve(__dirname, '../dist'),
+].find((dir) => fs.existsSync(path.join(dir, 'index.html')));
+
+if (frontendDistDir) {
+  app.use(express.static(frontendDistDir));
+  app.get('*', (req: Request, res: Response, next: NextFunction) => {
+    if (req.path.startsWith('/api/') || req.path === '/health') {
+      next();
+      return;
+    }
+    res.sendFile(path.join(frontendDistDir, 'index.html'));
+  });
+}
 
 // ---- 404 --------------------------------------------------------------------
 app.use((_req: Request, res: Response) => {

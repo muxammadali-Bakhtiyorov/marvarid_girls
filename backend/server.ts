@@ -1,0 +1,1268 @@
+/**
+ * =============================================================================
+ *  Marvarid Girls — Backend (single file)
+ *  Trendy clothing store for 8-16 year olds, Uzbekistan
+ * =============================================================================
+ *
+ *  Stack : Node.js 18+ (native fetch) · TypeScript · Express · Supabase
+ *          Cloudflare R2 (S3 API) · sharp
+ *
+ *  Install:
+ *    npm i express @supabase/supabase-js @aws-sdk/client-s3 sharp
+ *    npm i -D typescript tsx @types/node @types/express
+ *
+ *  Run (dev):   npx tsx server.ts
+ *  Build/run:   npx tsc --target ES2022 --module commonjs --esModuleInterop \
+ *                    --strict --outDir dist server.ts && node dist/server.js
+ *
+ * -----------------------------------------------------------------------------
+ *  REQUIRED ENV VARS
+ *    SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY,
+ *    R2_ENDPOINT, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY, R2_BUCKET_NAME,
+ *    TELEGRAM_BOT_TOKEN, ADMIN_TELEGRAM_ID
+ *
+ *  OPTIONAL ENV VARS (strongly recommended in production)
+ *    PORT                     – HTTP port (default 3000)
+ *    R2_PUBLIC_URL            – public base URL of the bucket, e.g.
+ *                               https://pub-xxxx.r2.dev or https://cdn.marvaridgirls.uz
+ *                               (R2_ENDPOINT is a private S3 API URL, NOT public!)
+ *    TELEGRAM_WEBHOOK_SECRET  – the `secret_token` you passed to Telegram setWebhook
+ *    PAYME_KEY                – Payme merchant key (Basic auth password for "Paycom")
+ *    CLICK_SECRET_KEY         – Click merchant secret key
+ *    CLICK_SERVICE_ID         – Click service id (optional extra check)
+ *
+ * -----------------------------------------------------------------------------
+ *  EXPECTED SUPABASE SCHEMA (run once in the SQL editor)
+ *
+ *    create table if not exists products (
+ *      id          uuid primary key default gen_random_uuid(),
+ *      title       text        not null,
+ *      price_uzs   bigint      not null check (price_uzs > 0),
+ *      age_sizes   jsonb       not null default '{}'::jsonb,   -- {"8-9y": 5, "10-11y": 3}
+ *      category    text        not null,
+ *      images      jsonb       not null default '[]'::jsonb,   -- ["https://.../a.webp"]
+ *      status      text        not null default 'draft'
+ *                  check (status in ('draft','published','archived')),
+ *      created_at  timestamptz not null default now()
+ *    );
+ *
+ *    create table if not exists orders (
+ *      id                      uuid primary key default gen_random_uuid(),
+ *      total_uzs               bigint      not null,
+ *      status                  text        not null default 'pending'
+ *                              check (status in ('pending','processing','paid','cancelled','refunded')),
+ *      payment_provider        text,
+ *      payment_transaction_id  text,
+ *      payment_create_time     bigint,   -- ms epoch
+ *      payment_perform_time    bigint,
+ *      payment_cancel_time     bigint,
+ *      payment_reason          integer,
+ *      paid_at                 timestamptz,
+ *      created_at              timestamptz not null default now()
+ *    );
+ *
+ *  Telegram webhook registration (once):
+ *    curl "https://api.telegram.org/bot$TELEGRAM_BOT_TOKEN/setWebhook" \
+ *      -d "url=https://YOUR_DOMAIN/api/telegram-webhook" \
+ *      -d "secret_token=$TELEGRAM_WEBHOOK_SECRET" \
+ *      -d 'allowed_updates=["message"]'
+ *
+ *  Caption format the admin sends with a photo (or the first photo of an album):
+ *    Title | PriceUZS | 8-9y:qty, 10-11y:qty | Category
+ *    e.g.  Pink Denim Jacket | 189000 | 8-9y:5, 10-11y:3, 12-13y:2 | Jackets
+ *
+ *  NOTE: album (media group) buffering is in-memory. Run a single instance (or
+ *  use sticky routing) for the Telegram webhook. For multi-instance deployments
+ *  move the buffer to Redis / a Supabase table.
+ * =============================================================================
+ */
+
+import crypto from 'node:crypto';
+import type { Server } from 'node:http';
+import express, {
+  type NextFunction,
+  type Request,
+  type RequestHandler,
+  type Response,
+} from 'express';
+import sharp from 'sharp';
+import { createClient, type SupabaseClient } from '@supabase/supabase-js';
+import {
+  DeleteObjectCommand,
+  PutObjectCommand,
+  S3Client,
+} from '@aws-sdk/client-s3';
+
+// =============================================================================
+// 1. CONFIGURATION
+// =============================================================================
+
+/** Reads a mandatory env var or aborts startup with a clear message. */
+function requireEnv(name: string): string {
+  const value = process.env[name];
+  if (!value || value.trim() === '') {
+    throw new Error(`Missing required environment variable: ${name}`);
+  }
+  return value.trim();
+}
+
+/** Reads an optional env var (empty string counts as unset). */
+function optionalEnv(name: string): string | undefined {
+  const value = process.env[name];
+  return value && value.trim() !== '' ? value.trim() : undefined;
+}
+
+interface AppConfig {
+  port: number;
+  supabaseUrl: string;
+  supabaseServiceRoleKey: string;
+  r2Endpoint: string;
+  r2AccessKeyId: string;
+  r2SecretAccessKey: string;
+  r2Bucket: string;
+  r2PublicUrl: string | undefined;
+  telegramBotToken: string;
+  adminTelegramId: string;
+  telegramWebhookSecret: string | undefined;
+  paymeKey: string | undefined;
+  clickSecretKey: string | undefined;
+  clickServiceId: string | undefined;
+}
+
+const config: AppConfig = {
+  port: Number(process.env.PORT ?? 3000),
+  supabaseUrl: requireEnv('SUPABASE_URL'),
+  supabaseServiceRoleKey: requireEnv('SUPABASE_SERVICE_ROLE_KEY'),
+  r2Endpoint: requireEnv('R2_ENDPOINT'),
+  r2AccessKeyId: requireEnv('R2_ACCESS_KEY_ID'),
+  r2SecretAccessKey: requireEnv('R2_SECRET_ACCESS_KEY'),
+  r2Bucket: requireEnv('R2_BUCKET_NAME'),
+  r2PublicUrl: optionalEnv('R2_PUBLIC_URL'),
+  telegramBotToken: requireEnv('TELEGRAM_BOT_TOKEN'),
+  adminTelegramId: requireEnv('ADMIN_TELEGRAM_ID'),
+  telegramWebhookSecret: optionalEnv('TELEGRAM_WEBHOOK_SECRET'),
+  paymeKey: optionalEnv('PAYME_KEY'),
+  clickSecretKey: optionalEnv('CLICK_SECRET_KEY'),
+  clickServiceId: optionalEnv('CLICK_SERVICE_ID'),
+};
+
+if (!config.r2PublicUrl) {
+  console.warn(
+    '[config] R2_PUBLIC_URL is not set. Stored image URLs will point at the ' +
+      'private S3 endpoint and will NOT be publicly reachable. Set R2_PUBLIC_URL.',
+  );
+}
+
+/** Image pipeline constants. */
+const IMAGE_MAX_WIDTH_PX = 1000;
+const IMAGE_TARGET_MAX_BYTES = 200 * 1024; // ~200KB
+const WEBP_QUALITY_STEPS: readonly number[] = [82, 72, 62, 52, 42, 32];
+const MAX_IMAGES_PER_PRODUCT = 10; // Telegram albums hold at most 10 items
+const ALBUM_FLUSH_DELAY_MS = 2000; // wait this long for remaining album parts
+const TELEGRAM_TIMEOUT_MS = 20_000;
+
+// =============================================================================
+// 2. CLIENTS (Supabase, R2)
+// =============================================================================
+
+const supabase: SupabaseClient = createClient(
+  config.supabaseUrl,
+  config.supabaseServiceRoleKey,
+  { auth: { persistSession: false, autoRefreshToken: false } },
+);
+
+const r2 = new S3Client({
+  region: 'auto', // R2 ignores region but the SDK requires one
+  endpoint: config.r2Endpoint,
+  credentials: {
+    accessKeyId: config.r2AccessKeyId,
+    secretAccessKey: config.r2SecretAccessKey,
+  },
+  forcePathStyle: true,
+});
+
+// =============================================================================
+// 3. SHARED TYPES & HELPERS
+// =============================================================================
+
+/** Minimal subset of Telegram Bot API types we actually use. */
+interface TgPhotoSize {
+  file_id: string;
+  file_unique_id: string;
+  width: number;
+  height: number;
+  file_size?: number;
+}
+interface TgUser {
+  id: number;
+  is_bot: boolean;
+  first_name?: string;
+}
+interface TgChat {
+  id: number;
+  type: 'private' | 'group' | 'supergroup' | 'channel';
+}
+interface TgMessage {
+  message_id: number;
+  from?: TgUser;
+  chat: TgChat;
+  date: number;
+  text?: string;
+  caption?: string;
+  photo?: TgPhotoSize[];
+  media_group_id?: string;
+}
+interface TgUpdate {
+  update_id: number;
+  message?: TgMessage;
+}
+interface TgApiResponse<T> {
+  ok: boolean;
+  result?: T;
+  description?: string;
+}
+interface TgFile {
+  file_id: string;
+  file_path?: string;
+}
+
+/** Product fields parsed from the admin's caption. */
+interface ParsedCaption {
+  title: string;
+  priceUzs: number;
+  ageSizes: Record<string, number>;
+  category: string;
+}
+
+/** Row shape returned from the `products` table. */
+interface ProductRow {
+  id: string;
+  title: string;
+  price_uzs: number;
+  age_sizes: Record<string, number>;
+  category: string;
+  images: string[];
+  status: string;
+}
+
+/** Error whose message is safe to show to the admin in Telegram. */
+class UserFacingError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'UserFacingError';
+  }
+}
+
+/** Escapes text for Telegram's HTML parse mode. */
+function escapeHtml(input: string): string {
+  return input
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+/** Constant-time string comparison (prevents timing attacks on secrets). */
+function safeEqual(a: string, b: string): boolean {
+  const bufA = Buffer.from(a);
+  const bufB = Buffer.from(b);
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+/** Wraps an async Express handler so rejected promises reach the error middleware. */
+function asyncHandler(
+  fn: (req: Request, res: Response, next: NextFunction) => Promise<void>,
+): RequestHandler {
+  return (req, res, next) => {
+    fn(req, res, next).catch(next);
+  };
+}
+
+/** Narrow `unknown` to a plain object. */
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+// =============================================================================
+// 4. TELEGRAM API HELPERS
+// =============================================================================
+
+const TG_API = `https://api.telegram.org/bot${config.telegramBotToken}`;
+const TG_FILE_API = `https://api.telegram.org/file/bot${config.telegramBotToken}`;
+
+/** Calls a Telegram Bot API method and returns its `result`. */
+async function tgCall<T>(
+  method: string,
+  payload: Record<string, unknown>,
+): Promise<T> {
+  const res = await fetch(`${TG_API}/${method}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+    signal: AbortSignal.timeout(TELEGRAM_TIMEOUT_MS),
+  });
+  const data = (await res.json()) as TgApiResponse<T>;
+  if (!res.ok || !data.ok || data.result === undefined) {
+    throw new Error(
+      `Telegram ${method} failed: ${data.description ?? `HTTP ${res.status}`}`,
+    );
+  }
+  return data.result;
+}
+
+/** Sends an HTML message. Never throws — a failed notification must not crash flows. */
+async function sendTelegramMessage(chatId: number, html: string): Promise<void> {
+  try {
+    await tgCall('sendMessage', {
+      chat_id: chatId,
+      text: html,
+      parse_mode: 'HTML',
+      disable_web_page_preview: true,
+    });
+  } catch (err) {
+    console.error('[telegram] sendMessage failed:', err);
+  }
+}
+
+/** Downloads a Telegram file (photo) into memory via getFile. */
+async function downloadTelegramFile(fileId: string): Promise<Buffer> {
+  const file = await tgCall<TgFile>('getFile', { file_id: fileId });
+  if (!file.file_path) {
+    throw new Error('Telegram getFile returned no file_path');
+  }
+  const res = await fetch(`${TG_FILE_API}/${file.file_path}`, {
+    signal: AbortSignal.timeout(TELEGRAM_TIMEOUT_MS),
+  });
+  if (!res.ok) {
+    throw new Error(`Telegram file download failed: HTTP ${res.status}`);
+  }
+  return Buffer.from(await res.arrayBuffer());
+}
+
+// =============================================================================
+// 5. CAPTION PARSER
+//    "Title | PriceUZS | 8-9y:qty, 10-11y:qty | Category"
+// =============================================================================
+
+const CAPTION_FORMAT_HELP =
+  'Format:\n<code>Title | PriceUZS | 8-9y:qty, 10-11y:qty | Category</code>\n' +
+  'Example:\n<code>Pink Denim Jacket | 189000 | 8-9y:5, 10-11y:3 | Jackets</code>';
+
+const SIZE_LABEL_RE = /^\d{1,2}(?:-\d{1,2})?y$/i; // 8-9y, 10-11y, 14y
+
+function parseCaption(caption: string | undefined): ParsedCaption {
+  if (!caption || caption.trim() === '') {
+    throw new UserFacingError(`Caption is missing.\n${CAPTION_FORMAT_HELP}`);
+  }
+
+  const parts = caption.split('|').map((p) => p.trim());
+  if (parts.length !== 4) {
+    throw new UserFacingError(
+      `Expected 4 fields separated by "|", got ${parts.length}.\n${CAPTION_FORMAT_HELP}`,
+    );
+  }
+  const [title, priceRaw, sizesRaw, category] = parts as [
+    string,
+    string,
+    string,
+    string,
+  ];
+
+  if (title.length === 0 || title.length > 200) {
+    throw new UserFacingError('Title must be 1–200 characters.');
+  }
+  if (category.length === 0 || category.length > 100) {
+    throw new UserFacingError('Category must be 1–100 characters.');
+  }
+
+  // Price: allow "189 000", "189,000", "189000". UZS has no minor unit in the catalogue.
+  const priceDigits = priceRaw.replace(/[\s,._]/g, '');
+  if (!/^\d+$/.test(priceDigits)) {
+    throw new UserFacingError(`Invalid price: "${escapeHtml(priceRaw)}".`);
+  }
+  const priceUzs = Number(priceDigits);
+  if (!Number.isSafeInteger(priceUzs) || priceUzs <= 0) {
+    throw new UserFacingError('Price must be a positive whole number of UZS.');
+  }
+
+  // Sizes: "8-9y:5, 10-11y:3"
+  const ageSizes: Record<string, number> = {};
+  for (const chunk of sizesRaw.split(',')) {
+    const entry = chunk.trim();
+    if (entry === '') continue;
+    const [labelRaw, qtyRaw, ...rest] = entry.split(':').map((s) => s.trim());
+    if (rest.length > 0 || !labelRaw || qtyRaw === undefined) {
+      throw new UserFacingError(
+        `Invalid size entry: "${escapeHtml(entry)}". Use <code>8-9y:5</code>.`,
+      );
+    }
+    if (!SIZE_LABEL_RE.test(labelRaw)) {
+      throw new UserFacingError(
+        `Invalid age label: "${escapeHtml(labelRaw)}". Use e.g. 8-9y.`,
+      );
+    }
+    if (!/^\d+$/.test(qtyRaw)) {
+      throw new UserFacingError(
+        `Invalid quantity for ${escapeHtml(labelRaw)}: "${escapeHtml(qtyRaw)}".`,
+      );
+    }
+    ageSizes[labelRaw.toLowerCase()] = Number(qtyRaw);
+  }
+  if (Object.keys(ageSizes).length === 0) {
+    throw new UserFacingError('At least one size (e.g. 8-9y:5) is required.');
+  }
+
+  return { title, priceUzs, ageSizes, category };
+}
+
+// =============================================================================
+// 6. IMAGE PIPELINE (sharp -> R2)
+// =============================================================================
+
+/**
+ * Resizes to max 1000px width and re-encodes as WebP, stepping quality down
+ * until the result fits ~200KB (or the lowest quality step is reached).
+ */
+async function toLightweightWebp(input: Buffer): Promise<Buffer> {
+  const pipeline = sharp(input, { failOn: 'none' })
+    .rotate() // honour EXIF orientation, then strip metadata (sharp default)
+    .resize({ width: IMAGE_MAX_WIDTH_PX, withoutEnlargement: true });
+
+  let output: Buffer = Buffer.alloc(0);
+  for (const quality of WEBP_QUALITY_STEPS) {
+    output = await pipeline.clone().webp({ quality, effort: 4 }).toBuffer();
+    if (output.length <= IMAGE_TARGET_MAX_BYTES) break;
+  }
+  return output;
+}
+
+/** Builds the public URL for an R2 object key. */
+function buildPublicUrl(key: string): string {
+  const base = config.r2PublicUrl ?? `${config.r2Endpoint}/${config.r2Bucket}`;
+  return `${base.replace(/\/+$/, '')}/${key}`;
+}
+
+interface UploadedImage {
+  key: string;
+  url: string;
+}
+
+/** Downloads one Telegram photo, compresses it and uploads it to R2. */
+async function processAndUploadPhoto(fileId: string): Promise<UploadedImage> {
+  const original = await downloadTelegramFile(fileId);
+  const webp = await toLightweightWebp(original);
+
+  const now = new Date();
+  const yyyy = now.getUTCFullYear();
+  const mm = String(now.getUTCMonth() + 1).padStart(2, '0');
+  const key = `products/${yyyy}/${mm}/${crypto.randomUUID()}.webp`;
+
+  await r2.send(
+    new PutObjectCommand({
+      Bucket: config.r2Bucket,
+      Key: key,
+      Body: webp,
+      ContentType: 'image/webp',
+      CacheControl: 'public, max-age=31536000, immutable',
+    }),
+  );
+
+  return { key, url: buildPublicUrl(key) };
+}
+
+/** Best-effort removal of uploaded objects (used when the DB insert fails). */
+async function deleteUploadedImages(images: UploadedImage[]): Promise<void> {
+  await Promise.allSettled(
+    images.map((img) =>
+      r2.send(new DeleteObjectCommand({ Bucket: config.r2Bucket, Key: img.key })),
+    ),
+  );
+}
+
+// =============================================================================
+// 7. PRODUCT CREATION (admin flow)
+// =============================================================================
+
+/** Full flow: parse caption -> process photos -> insert draft product. */
+async function createDraftProduct(
+  fileIds: string[],
+  caption: string | undefined,
+): Promise<ProductRow> {
+  const parsed = parseCaption(caption); // throws UserFacingError early, before any I/O
+
+  const limited = fileIds.slice(0, MAX_IMAGES_PER_PRODUCT);
+  const uploaded: UploadedImage[] = await Promise.all(
+    limited.map((id) => processAndUploadPhoto(id)),
+  ).catch((err: unknown) => {
+    // Promise.all rejects on first failure; other uploads may have succeeded but
+    // we have no handles to them. Their keys are random so orphans are harmless.
+    throw err;
+  });
+
+  const { data, error } = await supabase
+    .from('products')
+    .insert({
+      title: parsed.title,
+      price_uzs: parsed.priceUzs,
+      age_sizes: parsed.ageSizes, // stored as JSONB
+      category: parsed.category,
+      images: uploaded.map((u) => u.url), // JSONB array of URLs
+      status: 'draft',
+    })
+    .select('id,title,price_uzs,age_sizes,category,images,status')
+    .single();
+
+  if (error || !data) {
+    await deleteUploadedImages(uploaded); // avoid orphaned files in R2
+    throw new Error(`Supabase insert failed: ${error?.message ?? 'no data'}`);
+  }
+  return data as ProductRow;
+}
+
+// =============================================================================
+// 8. TELEGRAM WEBHOOK — album buffering + dispatch
+// =============================================================================
+
+interface AlbumBuffer {
+  chatId: number;
+  parts: Array<{ messageId: number; fileId: string }>;
+  caption: string | undefined;
+  timer: NodeJS.Timeout;
+}
+
+const albumBuffers = new Map<string, AlbumBuffer>();
+
+/** Small LRU-ish memory of recent update_ids to drop duplicate deliveries. */
+const seenUpdateIds = new Set<number>();
+function markUpdateSeen(id: number): boolean {
+  if (seenUpdateIds.has(id)) return false;
+  seenUpdateIds.add(id);
+  if (seenUpdateIds.size > 1000) {
+    const oldest = seenUpdateIds.values().next().value;
+    if (oldest !== undefined) seenUpdateIds.delete(oldest);
+  }
+  return true;
+}
+
+/** Picks the highest-resolution variant Telegram provides for a photo. */
+function largestPhoto(photo: TgPhotoSize[]): TgPhotoSize | undefined {
+  return [...photo].sort(
+    (a, b) => (b.file_size ?? b.width * b.height) - (a.file_size ?? a.width * a.height),
+  )[0];
+}
+
+/** Runs the product creation and reports the outcome to the admin chat. */
+async function handleProductSubmission(
+  chatId: number,
+  fileIds: string[],
+  caption: string | undefined,
+): Promise<void> {
+  try {
+    await sendTelegramMessage(
+      chatId,
+      `⏳ Processing ${fileIds.length} photo(s)…`,
+    );
+    const product = await createDraftProduct(fileIds, caption);
+
+    const sizes = Object.entries(product.age_sizes)
+      .map(([label, qty]) => `${escapeHtml(label)}: ${qty}`)
+      .join(', ');
+
+    await sendTelegramMessage(
+      chatId,
+      [
+        '✅ <b>Draft product created</b>',
+        `🆔 <code>${escapeHtml(product.id)}</code>`,
+        `🏷 ${escapeHtml(product.title)}`,
+        `💰 ${product.price_uzs.toLocaleString('en-US').replace(/,/g, ' ')} UZS`,
+        `📏 ${sizes}`,
+        `🗂 ${escapeHtml(product.category)}`,
+        `🖼 ${product.images.length} image(s)`,
+        'Status: <b>draft</b>',
+      ].join('\n'),
+    );
+  } catch (err) {
+    if (err instanceof UserFacingError) {
+      await sendTelegramMessage(chatId, `⚠️ ${err.message}`);
+    } else {
+      console.error('[telegram] product submission failed:', err);
+      await sendTelegramMessage(
+        chatId,
+        '❌ Something went wrong while saving the product. Please try again.',
+      );
+    }
+  }
+}
+
+/** Adds an album part to its buffer and (re)starts the flush timer. */
+function bufferAlbumPart(message: TgMessage, fileId: string): void {
+  const groupId = message.media_group_id as string;
+  let buf = albumBuffers.get(groupId);
+
+  if (!buf) {
+    buf = {
+      chatId: message.chat.id,
+      parts: [],
+      caption: undefined,
+      timer: setTimeout(() => undefined, 0),
+    };
+    albumBuffers.set(groupId, buf);
+  }
+
+  clearTimeout(buf.timer);
+  buf.parts.push({ messageId: message.message_id, fileId });
+  // Telegram attaches the caption to just one album item; keep whichever has it.
+  if (message.caption && !buf.caption) buf.caption = message.caption;
+
+  const captured = buf;
+  buf.timer = setTimeout(() => {
+    albumBuffers.delete(groupId);
+    const fileIds = captured.parts
+      .sort((a, b) => a.messageId - b.messageId)
+      .map((p) => p.fileId);
+    void handleProductSubmission(captured.chatId, fileIds, captured.caption);
+  }, ALBUM_FLUSH_DELAY_MS);
+}
+
+/** Processes a single Telegram update (runs after we've already replied 200). */
+async function handleTelegramUpdate(update: TgUpdate): Promise<void> {
+  const message = update.message;
+  if (!message || !message.from) return;
+
+  // --- Authorization: only the configured admin, only in a private chat ------
+  if (String(message.from.id) !== config.adminTelegramId) {
+    console.warn(`[telegram] ignored message from non-admin ${message.from.id}`);
+    return;
+  }
+  if (message.chat.type !== 'private') return;
+
+  const chatId = message.chat.id;
+
+  // --- Text commands ----------------------------------------------------------
+  if (!message.photo || message.photo.length === 0) {
+    if (message.text?.startsWith('/start') || message.text?.startsWith('/help')) {
+      await sendTelegramMessage(
+        chatId,
+        `👋 Send a photo (or album) with a caption.\n${CAPTION_FORMAT_HELP}`,
+      );
+    }
+    return;
+  }
+
+  // --- Photo(s) ---------------------------------------------------------------
+  const best = largestPhoto(message.photo);
+  if (!best) return;
+
+  if (message.media_group_id) {
+    bufferAlbumPart(message, best.file_id); // album: wait for the remaining parts
+  } else {
+    await handleProductSubmission(chatId, [best.file_id], message.caption);
+  }
+}
+
+// =============================================================================
+// 9. PAYMENTS (Payme JSON-RPC + Click) — stub implementation
+// =============================================================================
+
+type OrderStatus = 'pending' | 'processing' | 'paid' | 'cancelled' | 'refunded';
+
+interface OrderRow {
+  id: string;
+  total_uzs: number;
+  status: OrderStatus;
+  payment_provider: string | null;
+  payment_transaction_id: string | null;
+  payment_create_time: number | null;
+  payment_perform_time: number | null;
+  payment_cancel_time: number | null;
+  payment_reason: number | null;
+}
+
+const ORDER_COLUMNS =
+  'id,total_uzs,status,payment_provider,payment_transaction_id,' +
+  'payment_create_time,payment_perform_time,payment_cancel_time,payment_reason';
+
+/** Fetches an order by id; returns null if not found / malformed id. */
+async function findOrderById(orderId: string): Promise<OrderRow | null> {
+  const { data, error } = await supabase
+    .from('orders')
+    .select(ORDER_COLUMNS)
+    .eq('id', orderId)
+    .maybeSingle();
+  if (error) {
+    if (error.code === '22P02') return null; // invalid uuid / bigint syntax
+    throw new Error(`Supabase order lookup failed: ${error.message}`);
+  }
+  return (data as OrderRow | null) ?? null;
+}
+
+/** Fetches an order by provider transaction id. */
+async function findOrderByTransactionId(
+  provider: string,
+  txId: string,
+): Promise<OrderRow | null> {
+  const { data, error } = await supabase
+    .from('orders')
+    .select(ORDER_COLUMNS)
+    .eq('payment_provider', provider)
+    .eq('payment_transaction_id', txId)
+    .maybeSingle();
+  if (error) throw new Error(`Supabase tx lookup failed: ${error.message}`);
+  return (data as OrderRow | null) ?? null;
+}
+
+/**
+ * Updates an order only if it is currently in `expectedStatus`
+ * (optimistic guard against double callbacks / races).
+ * Returns the updated row or null if the guard didn't match.
+ */
+async function transitionOrder(
+  orderId: string,
+  expectedStatus: OrderStatus,
+  patch: Record<string, unknown>,
+): Promise<OrderRow | null> {
+  const { data, error } = await supabase
+    .from('orders')
+    .update(patch)
+    .eq('id', orderId)
+    .eq('status', expectedStatus)
+    .select(ORDER_COLUMNS);
+  if (error) throw new Error(`Supabase order update failed: ${error.message}`);
+  const rows = data as unknown as OrderRow[] | null;
+  return rows && rows.length > 0 ? (rows[0] as OrderRow) : null;
+}
+
+// ---------------------------- Payme (JSON-RPC 2.0) ---------------------------
+
+interface PaymeRequest {
+  id: number | string | null;
+  method: string;
+  params: Record<string, unknown>;
+}
+
+/** Payme error codes (subset). */
+const PAYME_ERR = {
+  AUTH: -32504,
+  METHOD_NOT_FOUND: -32601,
+  WRONG_AMOUNT: -31001,
+  TX_NOT_FOUND: -31003,
+  CANT_PERFORM: -31008,
+  ORDER_NOT_FOUND: -31050,
+  ORDER_BUSY: -31099,
+} as const;
+
+class PaymeError extends Error {
+  constructor(
+    public readonly code: number,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+function paymeOk(id: PaymeRequest['id'], result: unknown) {
+  return { jsonrpc: '2.0', id, result };
+}
+function paymeFail(id: PaymeRequest['id'], code: number, message: string) {
+  return {
+    jsonrpc: '2.0',
+    id,
+    error: { code, message: { ru: message, uz: message, en: message } },
+  };
+}
+
+/** Payme sends `Authorization: Basic base64("Paycom:<KEY>")`. */
+function verifyPaymeAuth(req: Request): boolean {
+  if (!config.paymeKey) return false;
+  const header = req.header('authorization') ?? '';
+  if (!header.startsWith('Basic ')) return false;
+  const expected = Buffer.from(`Paycom:${config.paymeKey}`).toString('base64');
+  return safeEqual(header.slice(6).trim(), expected);
+}
+
+/** Payme state codes derived from our order status. */
+function paymeState(status: OrderStatus): number {
+  switch (status) {
+    case 'processing':
+      return 1;
+    case 'paid':
+      return 2;
+    case 'cancelled':
+      return -1;
+    case 'refunded':
+      return -2;
+    default:
+      return 0;
+  }
+}
+
+/** Extracts + validates `account.order_id` and `amount` (tiyin) from params. */
+async function validatePaymeOrder(
+  params: Record<string, unknown>,
+): Promise<OrderRow> {
+  const account = params.account;
+  const orderId = isRecord(account) ? account.order_id : undefined;
+  if (typeof orderId !== 'string' || orderId === '') {
+    throw new PaymeError(PAYME_ERR.ORDER_NOT_FOUND, 'Order not found');
+  }
+  const order = await findOrderById(orderId);
+  if (!order) throw new PaymeError(PAYME_ERR.ORDER_NOT_FOUND, 'Order not found');
+
+  // Payme amounts are in tiyin (1 UZS = 100 tiyin).
+  const amount = params.amount;
+  if (typeof amount !== 'number' || amount !== Number(order.total_uzs) * 100) {
+    throw new PaymeError(PAYME_ERR.WRONG_AMOUNT, 'Incorrect amount');
+  }
+  return order;
+}
+
+async function handlePaymeMethod(rpc: PaymeRequest): Promise<unknown> {
+  const { method, params } = rpc;
+
+  switch (method) {
+    case 'CheckPerformTransaction': {
+      const order = await validatePaymeOrder(params);
+      if (order.status !== 'pending') {
+        throw new PaymeError(PAYME_ERR.CANT_PERFORM, 'Order is not payable');
+      }
+      return { allow: true };
+    }
+
+    case 'CreateTransaction': {
+      const txId = params.id;
+      if (typeof txId !== 'string') {
+        throw new PaymeError(PAYME_ERR.TX_NOT_FOUND, 'Missing transaction id');
+      }
+      const order = await validatePaymeOrder(params);
+
+      // Idempotent re-delivery of the same transaction.
+      if (order.status === 'processing') {
+        if (order.payment_transaction_id === txId && order.payment_create_time) {
+          return {
+            create_time: order.payment_create_time,
+            transaction: order.id,
+            state: 1,
+          };
+        }
+        throw new PaymeError(PAYME_ERR.ORDER_BUSY, 'Order has another pending transaction');
+      }
+      if (order.status !== 'pending') {
+        throw new PaymeError(PAYME_ERR.CANT_PERFORM, 'Order is not payable');
+      }
+
+      const createTime = Date.now();
+      const updated = await transitionOrder(order.id, 'pending', {
+        status: 'processing',
+        payment_provider: 'payme',
+        payment_transaction_id: txId,
+        payment_create_time: createTime,
+      });
+      if (!updated) {
+        throw new PaymeError(PAYME_ERR.ORDER_BUSY, 'Order state changed, retry');
+      }
+      // TODO(prod): enforce Payme's 12h transaction timeout (auto-cancel with reason 4).
+      return { create_time: createTime, transaction: order.id, state: 1 };
+    }
+
+    case 'PerformTransaction': {
+      const txId = params.id;
+      if (typeof txId !== 'string') {
+        throw new PaymeError(PAYME_ERR.TX_NOT_FOUND, 'Missing transaction id');
+      }
+      const order = await findOrderByTransactionId('payme', txId);
+      if (!order) throw new PaymeError(PAYME_ERR.TX_NOT_FOUND, 'Transaction not found');
+
+      if (order.status === 'paid') {
+        return {
+          transaction: order.id,
+          perform_time: order.payment_perform_time ?? 0,
+          state: 2,
+        };
+      }
+      if (order.status !== 'processing') {
+        throw new PaymeError(PAYME_ERR.CANT_PERFORM, 'Cannot perform transaction');
+      }
+
+      const performTime = Date.now();
+      const updated = await transitionOrder(order.id, 'processing', {
+        status: 'paid',
+        payment_perform_time: performTime,
+        paid_at: new Date(performTime).toISOString(),
+      });
+      if (!updated) {
+        throw new PaymeError(PAYME_ERR.CANT_PERFORM, 'Order state changed, retry');
+      }
+      return { transaction: order.id, perform_time: performTime, state: 2 };
+    }
+
+    case 'CancelTransaction': {
+      const txId = params.id;
+      const reason = typeof params.reason === 'number' ? params.reason : null;
+      if (typeof txId !== 'string') {
+        throw new PaymeError(PAYME_ERR.TX_NOT_FOUND, 'Missing transaction id');
+      }
+      const order = await findOrderByTransactionId('payme', txId);
+      if (!order) throw new PaymeError(PAYME_ERR.TX_NOT_FOUND, 'Transaction not found');
+
+      // Already cancelled/refunded -> idempotent answer.
+      if (order.status === 'cancelled' || order.status === 'refunded') {
+        return {
+          transaction: order.id,
+          cancel_time: order.payment_cancel_time ?? 0,
+          state: paymeState(order.status),
+        };
+      }
+
+      const cancelTime = Date.now();
+      const from: OrderStatus = order.status === 'paid' ? 'paid' : 'processing';
+      const to: OrderStatus = from === 'paid' ? 'refunded' : 'cancelled';
+      const updated = await transitionOrder(order.id, from, {
+        status: to,
+        payment_cancel_time: cancelTime,
+        payment_reason: reason,
+      });
+      if (!updated) {
+        throw new PaymeError(PAYME_ERR.CANT_PERFORM, 'Order state changed, retry');
+      }
+      // TODO(prod): restock inventory / notify admin about refunds.
+      return {
+        transaction: order.id,
+        cancel_time: cancelTime,
+        state: paymeState(to),
+      };
+    }
+
+    case 'CheckTransaction': {
+      const txId = params.id;
+      if (typeof txId !== 'string') {
+        throw new PaymeError(PAYME_ERR.TX_NOT_FOUND, 'Missing transaction id');
+      }
+      const order = await findOrderByTransactionId('payme', txId);
+      if (!order) throw new PaymeError(PAYME_ERR.TX_NOT_FOUND, 'Transaction not found');
+      return {
+        create_time: order.payment_create_time ?? 0,
+        perform_time: order.payment_perform_time ?? 0,
+        cancel_time: order.payment_cancel_time ?? 0,
+        transaction: order.id,
+        state: paymeState(order.status),
+        reason: order.payment_reason,
+      };
+    }
+
+    default:
+      throw new PaymeError(PAYME_ERR.METHOD_NOT_FOUND, `Method not found: ${method}`);
+  }
+}
+
+// -------------------------------- Click (SHOP-API) ---------------------------
+
+/** Click error codes (subset). */
+const CLICK_ERR = {
+  OK: 0,
+  SIGN_FAILED: -1,
+  WRONG_AMOUNT: -2,
+  ACTION_NOT_FOUND: -3,
+  ALREADY_PAID: -4,
+  ORDER_NOT_FOUND: -5,
+  TX_NOT_FOUND: -6,
+  BAD_REQUEST: -8,
+  CANCELLED: -9,
+} as const;
+
+interface ClickBody {
+  click_trans_id: string;
+  service_id: string;
+  click_paydoc_id: string;
+  merchant_trans_id: string; // our order id
+  merchant_prepare_id?: string; // only on action=1 (complete)
+  amount: string; // UZS, decimal string
+  action: string; // "0" prepare, "1" complete
+  error: string;
+  error_note: string;
+  sign_time: string;
+  sign_string: string;
+}
+
+/** Validates the shape of a Click callback body (all fields arrive as strings). */
+function parseClickBody(body: unknown): ClickBody | null {
+  if (!isRecord(body)) return null;
+  const required = [
+    'click_trans_id',
+    'service_id',
+    'click_paydoc_id',
+    'merchant_trans_id',
+    'amount',
+    'action',
+    'error',
+    'sign_time',
+    'sign_string',
+  ] as const;
+  for (const key of required) {
+    if (body[key] === undefined || body[key] === null) return null;
+  }
+  const str = (v: unknown): string => String(v);
+  return {
+    click_trans_id: str(body.click_trans_id),
+    service_id: str(body.service_id),
+    click_paydoc_id: str(body.click_paydoc_id),
+    merchant_trans_id: str(body.merchant_trans_id),
+    merchant_prepare_id:
+      body.merchant_prepare_id !== undefined ? str(body.merchant_prepare_id) : undefined,
+    amount: str(body.amount),
+    action: str(body.action),
+    error: str(body.error),
+    error_note: body.error_note !== undefined ? str(body.error_note) : '',
+    sign_time: str(body.sign_time),
+    sign_string: str(body.sign_string),
+  };
+}
+
+/**
+ * Click signature:
+ *   md5(click_trans_id + service_id + SECRET_KEY + merchant_trans_id
+ *       + [merchant_prepare_id (complete only)] + amount + action + sign_time)
+ * MD5 is mandated by Click's protocol; it is used here only for request signing.
+ */
+function verifyClickSignature(b: ClickBody, secret: string): boolean {
+  const raw =
+    b.click_trans_id +
+    b.service_id +
+    secret +
+    b.merchant_trans_id +
+    (b.action === '1' ? (b.merchant_prepare_id ?? '') : '') +
+    b.amount +
+    b.action +
+    b.sign_time;
+  const expected = crypto.createHash('md5').update(raw).digest('hex');
+  return safeEqual(expected, b.sign_string.toLowerCase());
+}
+
+async function handleClick(body: ClickBody): Promise<Record<string, unknown>> {
+  const base = {
+    click_trans_id: body.click_trans_id,
+    merchant_trans_id: body.merchant_trans_id,
+  };
+  const reply = (error: number, note: string, extra: Record<string, unknown> = {}) => ({
+    ...base,
+    ...extra,
+    error,
+    error_note: note,
+  });
+
+  if (!config.clickSecretKey || !verifyClickSignature(body, config.clickSecretKey)) {
+    return reply(CLICK_ERR.SIGN_FAILED, 'SIGN CHECK FAILED');
+  }
+  if (config.clickServiceId && body.service_id !== config.clickServiceId) {
+    return reply(CLICK_ERR.BAD_REQUEST, 'Unknown service_id');
+  }
+
+  const order = await findOrderById(body.merchant_trans_id);
+  if (!order) return reply(CLICK_ERR.ORDER_NOT_FOUND, 'Order not found');
+
+  const amount = Number.parseFloat(body.amount);
+  if (!Number.isFinite(amount) || Math.round(amount) !== Number(order.total_uzs)) {
+    return reply(CLICK_ERR.WRONG_AMOUNT, 'Incorrect parameter amount');
+  }
+
+  // ---- action 0: PREPARE ------------------------------------------------------
+  if (body.action === '0') {
+    if (order.status === 'paid') return reply(CLICK_ERR.ALREADY_PAID, 'Already paid');
+    if (order.status === 'cancelled' || order.status === 'refunded') {
+      return reply(CLICK_ERR.CANCELLED, 'Transaction cancelled');
+    }
+    if (order.status === 'pending') {
+      const updated = await transitionOrder(order.id, 'pending', {
+        status: 'processing',
+        payment_provider: 'click',
+        payment_transaction_id: body.click_trans_id,
+        payment_create_time: Date.now(),
+      });
+      if (!updated) return reply(CLICK_ERR.BAD_REQUEST, 'Order state changed, retry');
+    }
+    // `processing` => idempotent re-prepare.
+    return reply(CLICK_ERR.OK, 'Success', { merchant_prepare_id: order.id });
+  }
+
+  // ---- action 1: COMPLETE -----------------------------------------------------
+  if (body.action === '1') {
+    if (body.merchant_prepare_id !== order.id) {
+      return reply(CLICK_ERR.TX_NOT_FOUND, 'Transaction not found');
+    }
+    if (order.status === 'paid') {
+      return reply(CLICK_ERR.ALREADY_PAID, 'Already paid', {
+        merchant_confirm_id: order.id,
+      });
+    }
+    if (order.status !== 'processing' || order.payment_provider !== 'click') {
+      return reply(CLICK_ERR.TX_NOT_FOUND, 'Transaction not found');
+    }
+
+    // Click reports a failed payment with a negative `error` code.
+    if (Number(body.error) < 0) {
+      await transitionOrder(order.id, 'processing', {
+        status: 'cancelled',
+        payment_cancel_time: Date.now(),
+      });
+      return reply(CLICK_ERR.CANCELLED, 'Transaction cancelled');
+    }
+
+    const now = Date.now();
+    const updated = await transitionOrder(order.id, 'processing', {
+      status: 'paid',
+      payment_perform_time: now,
+      paid_at: new Date(now).toISOString(),
+    });
+    if (!updated) return reply(CLICK_ERR.BAD_REQUEST, 'Order state changed, retry');
+    return reply(CLICK_ERR.OK, 'Success', { merchant_confirm_id: order.id });
+  }
+
+  return reply(CLICK_ERR.ACTION_NOT_FOUND, 'Action not found');
+}
+
+// =============================================================================
+// 10. EXPRESS APP
+// =============================================================================
+
+const app = express();
+app.disable('x-powered-by');
+app.use(express.json({ limit: '2mb' })); // Telegram + Payme (JSON)
+app.use(express.urlencoded({ extended: false, limit: '1mb' })); // Click (form-encoded)
+
+/** Liveness probe. */
+app.get('/health', (_req: Request, res: Response) => {
+  res.status(200).json({ ok: true, service: 'marvarid-girls-backend' });
+});
+
+/**
+ * Telegram webhook.
+ * We ALWAYS answer 200 quickly: if we returned an error Telegram would retry
+ * the update repeatedly. Real work happens after the response is sent.
+ */
+app.post(
+  '/api/telegram-webhook',
+  asyncHandler(async (req, res) => {
+    // Verify the secret token configured via setWebhook (if enabled).
+    if (config.telegramWebhookSecret) {
+      const provided = req.header('x-telegram-bot-api-secret-token') ?? '';
+      if (!safeEqual(provided, config.telegramWebhookSecret)) {
+        res.status(401).json({ ok: false, error: 'invalid secret token' });
+        return;
+      }
+    }
+
+    const update = req.body as TgUpdate;
+    if (!isRecord(update) || typeof update.update_id !== 'number') {
+      res.status(200).json({ ok: true }); // ignore malformed payloads quietly
+      return;
+    }
+
+    res.status(200).json({ ok: true });
+
+    if (!markUpdateSeen(update.update_id)) return; // duplicate delivery
+
+    handleTelegramUpdate(update).catch((err: unknown) => {
+      console.error(`[telegram] update ${update.update_id} failed:`, err);
+    });
+  }),
+);
+
+/**
+ * Payment gateway webhook (Payme JSON-RPC or Click form callback).
+ * Provider is auto-detected from the payload shape.
+ */
+app.post(
+  '/api/payments/webhook',
+  asyncHandler(async (req, res) => {
+    const body: unknown = req.body;
+
+    // ---- Payme: JSON-RPC body with `method` ------------------------------------
+    if (isRecord(body) && typeof body.method === 'string') {
+      const id = (body.id as PaymeRequest['id']) ?? null;
+
+      // Payme expects HTTP 200 with a JSON-RPC error body, even for auth errors.
+      if (!verifyPaymeAuth(req)) {
+        res.status(200).json(paymeFail(id, PAYME_ERR.AUTH, 'Insufficient privileges'));
+        return;
+      }
+
+      const rpc: PaymeRequest = {
+        id,
+        method: body.method,
+        params: isRecord(body.params) ? body.params : {},
+      };
+
+      try {
+        res.status(200).json(paymeOk(id, await handlePaymeMethod(rpc)));
+      } catch (err) {
+        if (err instanceof PaymeError) {
+          res.status(200).json(paymeFail(id, err.code, err.message));
+          return;
+        }
+        throw err; // unexpected -> global error handler
+      }
+      return;
+    }
+
+    // ---- Click: form body with click_trans_id ----------------------------------
+    if (isRecord(body) && body.click_trans_id !== undefined) {
+      const click = parseClickBody(body);
+      if (!click) {
+        res.status(200).json({
+          error: CLICK_ERR.BAD_REQUEST,
+          error_note: 'Error in request from click',
+        });
+        return;
+      }
+      res.status(200).json(await handleClick(click));
+      return;
+    }
+
+    res.status(400).json({ ok: false, error: 'Unrecognized payment payload' });
+  }),
+);
+
+// ---- 404 --------------------------------------------------------------------
+app.use((_req: Request, res: Response) => {
+  res.status(404).json({ ok: false, error: 'Not found' });
+});
+
+// ---- Global error handler (must have 4 params) ------------------------------
+app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
+  // Malformed JSON from body-parser.
+  if (isRecord(err) && err.type === 'entity.parse.failed') {
+    res.status(400).json({ ok: false, error: 'Invalid JSON body' });
+    return;
+  }
+  if (isRecord(err) && err.type === 'entity.too.large') {
+    res.status(413).json({ ok: false, error: 'Payload too large' });
+    return;
+  }
+  console.error('[server] unhandled error:', err);
+  if (res.headersSent) return;
+  res.status(500).json({ ok: false, error: 'Internal server error' });
+});
+
+// =============================================================================
+// 11. BOOTSTRAP & GRACEFUL SHUTDOWN
+// =============================================================================
+
+const server: Server = app.listen(config.port, () => {
+  console.log(`[server] Marvarid Girls backend listening on :${config.port}`);
+});
+
+function shutdown(signal: string): void {
+  console.log(`[server] ${signal} received, shutting down…`);
+  for (const buf of albumBuffers.values()) clearTimeout(buf.timer);
+  server.close(() => process.exit(0));
+  setTimeout(() => process.exit(1), 10_000).unref(); // hard stop if hung
+}
+process.on('SIGTERM', () => shutdown('SIGTERM'));
+process.on('SIGINT', () => shutdown('SIGINT'));
+
+process.on('unhandledRejection', (reason: unknown) => {
+  console.error('[process] unhandledRejection:', reason);
+});
+process.on('uncaughtException', (err: Error) => {
+  console.error('[process] uncaughtException:', err);
+  shutdown('uncaughtException');
+});

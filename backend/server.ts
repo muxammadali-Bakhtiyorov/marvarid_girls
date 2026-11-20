@@ -126,6 +126,8 @@ interface AppConfig {
   r2PublicUrl: string | undefined;
   telegramBotToken: string;
   adminTelegramId: string;
+  adminTelegramIds: string[];
+  telegramOwnerSecret: string | undefined;
   telegramWebhookSecret: string | undefined;
   paymeKey: string | undefined;
   paymeMerchantId: string | undefined;
@@ -150,6 +152,12 @@ if (!configuredAdminEmails.includes(DEFAULT_ADMIN_EMAIL)) {
   configuredAdminEmails.push(DEFAULT_ADMIN_EMAIL);
 }
 
+const rawAdminTelegramId = requireEnv('ADMIN_TELEGRAM_ID');
+const configuredAdminTelegramIds = rawAdminTelegramId
+  .split(',')
+  .map((id) => id.trim())
+  .filter(Boolean);
+
 const config: AppConfig = {
   port: Number(process.env.PORT ?? 3000),
   supabaseUrl: requireEnv('SUPABASE_URL'),
@@ -160,7 +168,10 @@ const config: AppConfig = {
   r2Bucket: requireEnv('R2_BUCKET_NAME'),
   r2PublicUrl: optionalEnv('R2_PUBLIC_URL'),
   telegramBotToken: requireEnv('TELEGRAM_BOT_TOKEN'),
-  adminTelegramId: requireEnv('ADMIN_TELEGRAM_ID'),
+  adminTelegramId: configuredAdminTelegramIds[0] ?? rawAdminTelegramId,
+  adminTelegramIds: configuredAdminTelegramIds,
+  telegramOwnerSecret:
+    optionalEnv('TELEGRAM_OWNER_SECRET') ?? optionalEnv('ADMIN_API_KEY'),
   telegramWebhookSecret: optionalEnv('TELEGRAM_WEBHOOK_SECRET'),
   paymeKey: optionalEnv('PAYME_KEY'),
   paymeMerchantId: optionalEnv('PAYME_MERCHANT_ID'),
@@ -1378,17 +1389,29 @@ type BotLang = 'ru' | 'uz' | 'en';
 
 const tgCustomerLangs = new Map<number, BotLang>();
 const tgAiFocusedProduct = new Map<number, string>();
+const authorizedOwnerSessions = new Map<number, number>();
+const ownerPreviewCustomerMode = new Set<number>();
+
+const OWNER_SESSION_TTL_MS = 2 * 60 * 60 * 1000;
+
+function isConfiguredOwner(userId: number): boolean {
+  return config.adminTelegramIds.includes(String(userId));
+}
+
+function isTelegramOwner(userId: number): boolean {
+  if (ownerPreviewCustomerMode.has(userId)) return false;
+  if (isConfiguredOwner(userId)) return true;
+  const expiresAt = authorizedOwnerSessions.get(userId);
+  if (expiresAt && Date.now() < expiresAt) return true;
+  if (expiresAt) authorizedOwnerSessions.delete(userId);
+  return false;
+}
 
 const STORE_MAPS_URL =
   'https://www.google.com/maps?q=41.347091,69.199376&ll=41.347091,69.199376&z=16';
 
-function resolveCustomerLang(userId: number, tgLangCode?: string): BotLang {
-  const saved = tgCustomerLangs.get(userId);
-  if (saved) return saved;
-  const code = (tgLangCode ?? '').toLowerCase();
-  if (code.startsWith('uz')) return 'uz';
-  if (code.startsWith('en')) return 'en';
-  return 'ru';
+function resolveCustomerLang(userId: number, _tgLangCode?: string): BotLang {
+  return tgCustomerLangs.get(userId) ?? 'uz';
 }
 
 function setCustomerLang(userId: number, lang: BotLang): void {
@@ -1396,7 +1419,7 @@ function setCustomerLang(userId: number, lang: BotLang): void {
   tgCustomerLangs.set(userId, lang);
 }
 
-function buildMiniAppUrl(productId?: string | null, lang: BotLang = 'ru'): string | null {
+function buildMiniAppUrl(productId?: string | null, lang: BotLang = 'uz'): string | null {
   if (!config.miniAppUrl || !config.miniAppUrl.startsWith('https://')) {
     return null;
   }
@@ -1409,6 +1432,18 @@ function buildMiniAppUrl(productId?: string | null, lang: BotLang = 'ru'): strin
   return `${config.miniAppUrl}${sep}${params.toString()}`;
 }
 
+function buildWelcomeMessage(lang: BotLang, productId?: string | null): string {
+  const miniUrl = buildMiniAppUrl(productId, lang);
+  const linkLine = miniUrl
+    ? lang === 'uz'
+      ? `\n\n🛍 <a href="${escapeHtml(miniUrl)}">Do‘konni ochish (Mini App)</a>`
+      : lang === 'ru'
+      ? `\n\n🛍 <a href="${escapeHtml(miniUrl)}">Открыть магазин (Mini App)</a>`
+      : `\n\n🛍 <a href="${escapeHtml(miniUrl)}">Open Storefront (Mini App)</a>`
+    : '';
+  return `${BOT_TEXT[lang].welcome}${linkLine}`;
+}
+
 const BOT_TEXT = {
   ru: {
     btnMiniApp: '🛍 Открыть Mini App',
@@ -1418,25 +1453,30 @@ const BOT_TEXT = {
     btnLocation: '📍 Адрес и Доставка',
     btnLang: '🌐 Язык / Til',
     welcome:
-      '👋 <b>Добро пожаловать в Marvarid Girls!</b>\n\n' +
-      'Стильная одежда для девочек 8–16 лет в Ташкенте.\n\n' +
-      '• <b>Mini App</b> — полный магазин с фото, размерами и оплатой (Payme / Click / Uzum)\n' +
-      '• <b>Каталог</b> — быстрый просмотр моделей и цен прямо здесь в боте\n' +
-      '• <b>AI Консультант</b> — спросите цену, наличие размера или отправьте фото вещи',
+      'Assalomu alaykum! 🌸 <b>Добро пожаловать в Marvarid Girls!</b>\n\n' +
+      'Здесь вы можете удобно выбирать и заказывать модную одежду для девочек 8–16 лет.\n\n' +
+      '• <b>Mini App</b> — полный магазин с ценами, размерами и оплатой (Payme / Click / Uzum)\n' +
+      '• <b>Каталог</b> — быстрый просмотр моделей прямо в боте\n' +
+      '• <b>AI Консультант</b> — ответит на вопросы о размерах, ценах и доставке',
     quickMenuTitle: '👇 <b>Выберите раздел или язык:</b>',
     langSaved: '✅ Язык переключён на <b>Русский</b>.',
-    chooseLang: '🌐 <b>Выберите язык общения / Tilni tanlang / Choose language:</b>',
+    chooseLang: '🌐 <b>Выберите язык / Tilni tanlang / Choose language:</b>',
     catalogHeader: '👗 <b>Каталог Marvarid Girls</b>\nВыберите категорию:',
     allCategoryBtn: '✨ Все модели',
     emptyCatalog: 'Пока нет опубликованных моделей. Загляните чуть позже!',
-    categoryHeader: (cat: string) => `👗 <b>Категория: ${escapeHtml(cat)}</b>\nНажмите на модель, чтобы посмотреть фото и размеры:`,
+    categoryHeader: (cat: string) =>
+      `👗 <b>Категория: ${escapeHtml(cat)}</b>\nНажмите на модель, чтобы посмотреть фото и размеры:`,
     backToCatalog: '⬅️ Назад к категориям',
     askAiAboutItem: '🤖 Спросить AI об этой модели',
     aiIntro:
-      '🤖 <b>AI Консультант Marvarid Girls на связи!</b>\n\n' +
-      'Напишите любой вопрос (например: <i>«Сколько стоит розовое худи на 12 лет?»</i>, <i>«Как оплатить заказ?»</i>) или <b>отправьте фото</b> одежды — я сразу найду модель в каталоге и подскажу цену и размеры.',
+      '🤖 <b>AI Консультант Marvarid Girls</b>\n\n' +
+      'Выберите язык, на котором хотите задать вопрос AI, или сразу напишите свой вопрос (например: <i>«Сколько стоит розовое худи на 12 лет?»</i> или <i>«Как работает доставка?»</i>).',
     aiItemIntro: (title: string) =>
-      `🤖 <b>AI Консультант по модели «${escapeHtml(title)}»</b>\n\nНапишите вопрос о размере, ткани, наличии или доставке — я помогу!`,
+      `🤖 <b>AI Консультант — «${escapeHtml(title)}»</b>\n\nВыберите язык вопроса или сразу напишите вопрос о размере, наличии и доставке.`,
+    aiLangReady:
+      '✅ Язык AI выбран: <b>Русский</b>. Напишите ваш вопрос в чат!',
+    photoIgnoredCustomer:
+      '🛍 Чтобы сэкономить время, AI-консультант отвечает на текстовые вопросы. Напишите название модели или откройте каталог и Mini App по кнопкам ниже.',
     locationText:
       '📍 <b>Магазин Marvarid Girls (Ташкент)</b>\n\n' +
       '• <b>Самовывоз:</b> Шайхантахурский район, рядом с Онкологической больницей\n' +
@@ -1459,25 +1499,30 @@ const BOT_TEXT = {
     btnLocation: '📍 Manzil va Yetkazish',
     btnLang: '🌐 Til / Язык',
     welcome:
-      '👋 <b>Marvarid Girls do‘koniga xush kelibsiz!</b>\n\n' +
-      'Toshkentda 8–16 yoshli qizlar uchun zamonaviy liboslar.\n\n' +
-      '• <b>Mini App</b> — barcha modellar, o‘lchamlar va to‘lov (Payme / Click / Uzum)\n' +
-      '• <b>Katalog</b> — botning o‘zida narx va modellarni ko‘rish\n' +
-      '• <b>AI Maslahatchi</b> — narx, o‘lcham so‘rang yoki kiyim rasmini yuboring',
+      '<b>Assalomu alaykum! 🌸 Marvarid Girls do‘koniga xush kelibsiz!</b>\n\n' +
+      'Bu yerda 8–16 yoshli qizlar uchun zamonaviy va chiroyli liboslarni o‘zbek tilida qulay ko‘rib xarid qilishingiz mumkin.\n\n' +
+      '• <b>Mini App</b> — barcha liboslar, narxlar, o‘lchamlar va to‘lov (Payme / Click / Uzum)\n' +
+      '• <b>Katalog</b> — botning o‘zida modellarni ko‘rish\n' +
+      '• <b>AI Maslahatchi</b> — narx, o‘lcham va yetkazib berish bo‘yicha savol berish',
     quickMenuTitle: '👇 <b>Bo‘lim yoki tilni tanlang:</b>',
     langSaved: '✅ Til <b>O‘zbekcha</b>ga o‘zgartirildi.',
     chooseLang: '🌐 <b>Tilni tanlang / Выберите язык / Choose language:</b>',
     catalogHeader: '👗 <b>Marvarid Girls katalogi</b>\nKategoriyani tanlang:',
     allCategoryBtn: '✨ Barcha modellar',
     emptyCatalog: 'Hozircha modellar yo‘q. Keyinroq qayta tekshiring!',
-    categoryHeader: (cat: string) => `👗 <b>Kategoriya: ${escapeHtml(cat)}</b>\nRasm va o‘lchamlarni ko‘rish uchun modelni tanlang:`,
+    categoryHeader: (cat: string) =>
+      `👗 <b>Kategoriya: ${escapeHtml(cat)}</b>\nRasm va o‘lchamlarni ko‘rish uchun modelni tanlang:`,
     backToCatalog: '⬅️ Kategoriyalarga qaytish',
     askAiAboutItem: '🤖 AI dan shu model haqida so‘rash',
     aiIntro:
-      '🤖 <b>Marvarid Girls AI Maslahatchisi aloqada!</b>\n\n' +
-      'Istalgan savolingizni yozing (masalan: <i>«12 yoshga pushti xudi qancha?»</i>) yoki kiyim <b>rasmini yuboring</b> — katalogdan topib, narxi va o‘lchamlarini aytaman.',
+      '🤖 <b>Marvarid Girls AI Maslahatchisi</b>\n\n' +
+      'AI ga savol berish tilini tanlang yoki savolingizni hoziroq yozing (masalan: <i>«12 yoshga pushti xudi qancha turadi?»</i> yoki <i>«Yetkazib berish qanday?»</i>).',
     aiItemIntro: (title: string) =>
-      `🤖 <b>«${escapeHtml(title)}» modeli bo‘yicha AI Maslahatchi</b>\n\nO‘lcham, mato yoki yetkazib berish haqida savolingizni yozing!`,
+      `🤖 <b>«${escapeHtml(title)}» bo‘yicha AI Maslahatchi</b>\n\nSavol berish tilini tanlang yoki o‘lcham, narx va yetkazish haqida hoziroq yozing!`,
+    aiLangReady:
+      '✅ AI tili tanlandi: <b>O‘zbekcha</b>. Savolingizni yozing!',
+    photoIgnoredCustomer:
+      '🛍 AI maslahatchi matnli savollarga javob beradi. Iltimos, savolingizni yozing yoki quyidagi katalog va Mini App tugmalaridan foydalaning.',
     locationText:
       '📍 <b>Marvarid Girls do‘koni (Toshkent)</b>\n\n' +
       '• <b>Olib ketish:</b> Shayxontohur tumani, Onkologiya shifoxonasi yonida\n' +
@@ -1500,25 +1545,30 @@ const BOT_TEXT = {
     btnLocation: '📍 Location & Delivery',
     btnLang: '🌐 Language',
     welcome:
-      '👋 <b>Welcome to Marvarid Girls!</b>\n\n' +
-      'Girls’ apparel for ages 8–16 in Tashkent.\n\n' +
+      'Assalomu alaykum! 🌸 <b>Welcome to Marvarid Girls!</b>\n\n' +
+      'Shop stylish apparel for girls ages 8–16 in Tashkent.\n\n' +
       '• <b>Mini App</b> — full storefront with photos, size guide & checkout (Payme / Click / Uzum)\n' +
       '• <b>Catalog</b> — browse categories & prices right inside this chat\n' +
-      '• <b>AI Agent</b> — ask about sizing, stock, or send a photo to find a matching outfit',
+      '• <b>AI Agent</b> — ask about sizing, prices, or delivery anytime',
     quickMenuTitle: '👇 <b>Choose an option or language:</b>',
     langSaved: '✅ Language switched to <b>English</b>.',
     chooseLang: '🌐 <b>Choose your language / Выберите язык / Tilni tanlang:</b>',
     catalogHeader: '👗 <b>Marvarid Girls Catalog</b>\nChoose a category:',
     allCategoryBtn: '✨ All Items',
     emptyCatalog: 'No published items yet. Please check back soon!',
-    categoryHeader: (cat: string) => `👗 <b>Category: ${escapeHtml(cat)}</b>\nTap an item to view photos and sizes:`,
+    categoryHeader: (cat: string) =>
+      `👗 <b>Category: ${escapeHtml(cat)}</b>\nTap an item to view photos and sizes:`,
     backToCatalog: '⬅️ Back to Categories',
     askAiAboutItem: '🤖 Ask AI Agent about this item',
     aiIntro:
-      '🤖 <b>Marvarid Girls AI Agent is ready!</b>\n\n' +
-      'Type any question (e.g. <i>"How much is a hoodie for 12y?"</i>, <i>"Order or payment help"</i>) or <b>send a photo</b> of an outfit — I will check our live inventory and reply right away.',
+      '🤖 <b>Marvarid Girls AI Agent</b>\n\n' +
+      'Choose the language for your AI question or type right away (for example: <i>"How much is a hoodie for 12y?"</i> or <i>"How does delivery work?"</i>).',
     aiItemIntro: (title: string) =>
-      `🤖 <b>AI Agent — ${escapeHtml(title)}</b>\n\nAsk anything about sizing, fabric, stock, or delivery for this item!`,
+      `🤖 <b>AI Agent — ${escapeHtml(title)}</b>\n\nChoose a language or type your question about sizing, stock, or delivery!`,
+    aiLangReady:
+      '✅ AI language set to <b>English</b>. Type your question below!',
+    photoIgnoredCustomer:
+      '🛍 Our AI assistant answers text questions to keep replies fast. Please type your question or browse the Catalog and Mini App buttons below.',
     locationText:
       '📍 <b>Marvarid Girls Store (Tashkent)</b>\n\n' +
       '• <b>Pickup:</b> Shaykhantahur district, near Oncology Hospital\n' +
@@ -1609,7 +1659,7 @@ async function sendCustomerWelcome(
   const t = BOT_TEXT[lang];
   await sendTelegramMessage(
     chatId,
-    t.welcome,
+    buildWelcomeMessage(lang, deepLinkProductId),
     buildCustomerReplyKeyboard(lang),
   );
   await sendTelegramMessage(
@@ -1770,11 +1820,16 @@ async function sendCustomerAiPrompt(
   }
 
   const rows: Array<Array<Record<string, unknown>>> = [
+    [
+      { text: lang === 'uz' ? "🇺🇿 O'zbekcha ✓" : "🇺🇿 O'zbekcha", callback_data: 'ai_lang:uz' },
+      { text: lang === 'ru' ? '🇷🇺 Русский ✓' : '🇷🇺 Русский', callback_data: 'ai_lang:ru' },
+      { text: lang === 'en' ? '🇬🇧 English ✓' : '🇬🇧 English', callback_data: 'ai_lang:en' },
+    ],
     [{ text: t.btnCatalog, callback_data: 'menu:catalog' }],
   ];
   const miniUrl = buildMiniAppUrl(productId, lang);
   if (miniUrl) {
-    rows.unshift([{ text: t.btnMiniApp, web_app: { url: miniUrl } }]);
+    rows.push([{ text: t.btnMiniApp, web_app: { url: miniUrl } }]);
   }
 
   await sendTelegramMessage(chatId, promptHtml, { inline_keyboard: rows });
@@ -1812,6 +1867,17 @@ async function handleTelegramCustomerCallback(query: TgCallbackQuery): Promise<v
       buildCustomerReplyKeyboard(nextLang),
     );
     await sendCustomerWelcome(chatId, nextLang);
+    return;
+  }
+
+  if (data === 'ai_lang:ru' || data === 'ai_lang:uz' || data === 'ai_lang:en') {
+    const nextLang = data.slice('ai_lang:'.length) as BotLang;
+    setCustomerLang(userId, nextLang);
+    await sendTelegramMessage(
+      chatId,
+      BOT_TEXT[nextLang].aiLangReady,
+      buildCustomerReplyKeyboard(nextLang),
+    );
     return;
   }
 
@@ -1903,24 +1969,22 @@ async function handleTelegramCustomerMessage(message: TgMessage): Promise<void> 
     return;
   }
 
+  // Save Gemini vision tokens: ignore customer photo-only messages without calling Gemini
+  if (!text && message.photo && message.photo.length > 0) {
+    await sendTelegramMessage(
+      chatId,
+      t.photoIgnoredCustomer,
+      buildMiniAppReplyMarkup(null, lang),
+    );
+    return;
+  }
+
+  if (!text) return;
+
   if (!checkTelegramCustomerLimit(userId)) {
     await sendTelegramMessage(chatId, t.rateLimited, buildMiniAppReplyMarkup(null, lang));
     return;
   }
-
-  let imageBuffer: Buffer | undefined;
-  if (message.photo && message.photo.length > 0) {
-    const best = largestPhoto(message.photo);
-    if (best) {
-      try {
-        imageBuffer = await downloadTelegramFile(best.file_id);
-      } catch (err) {
-        console.error('[telegram-customer] photo download failed:', err);
-      }
-    }
-  }
-
-  if (!text && !imageBuffer) return;
 
   const snapshot = await getPublishedCatalogSnapshot();
   const catalog = snapshot.map((p) => ({
@@ -1939,14 +2003,10 @@ async function handleTelegramCustomerMessage(message: TgMessage): Promise<void> 
   if (aiClient) {
     try {
       const result = await askGeminiAssistant({
-        question:
-          text ||
-          'Customer sent a photo of an outfit. Identify if it matches anything in our live catalog, share the price in UZS and available age sizes, or invite them to browse our catalog.',
+        question: text,
         lang,
         catalog,
         focusedProduct,
-        imageBuffer,
-        imageMimeType: 'image/jpeg',
         expectJsonMatch: true,
       });
 
@@ -1998,7 +2058,7 @@ async function handleTelegramCustomerMessage(message: TgMessage): Promise<void> 
 /** Processes a single Telegram update (runs after we've already replied 200). */
 async function handleTelegramUpdate(update: TgUpdate): Promise<void> {
   if (update.callback_query) {
-    if (String(update.callback_query.from.id) !== config.adminTelegramId) {
+    if (!isTelegramOwner(update.callback_query.from.id)) {
       await handleTelegramCustomerCallback(update.callback_query);
     } else {
       await answerCallbackQuery(update.callback_query.id);
@@ -2010,22 +2070,64 @@ async function handleTelegramUpdate(update: TgUpdate): Promise<void> {
   if (!message || !message.from) return;
   if (message.chat.type !== 'private') return;
 
-  // Non-admin customers get AI concierge + Mini App hybrid storefront experience
-  if (String(message.from.id) !== config.adminTelegramId) {
+  const userId = message.from.id;
+  const chatId = message.chat.id;
+  const rawText = (message.text ?? '').trim();
+
+  // Owner preview toggle & secret upload unlock commands (/upload <secret> or /owner <secret>)
+  if (rawText === '/customer' && (isConfiguredOwner(userId) || authorizedOwnerSessions.has(userId))) {
+    ownerPreviewCustomerMode.add(userId);
+    pendingSessions.delete(chatId);
+    const lang = resolveCustomerLang(userId, message.from.language_code);
+    await sendTelegramMessage(
+      chatId,
+      '👀 <b>Режим клиента включён.</b> Чтобы вернуться к загрузке товаров на сайт, отправьте /owner',
+    );
+    await sendCustomerWelcome(chatId, lang);
+    return;
+  }
+
+  if (rawText === '/owner' && (isConfiguredOwner(userId) || authorizedOwnerSessions.has(userId))) {
+    ownerPreviewCustomerMode.delete(userId);
+    await sendTelegramMessage(
+      chatId,
+      `🔐 <b>Режим владельца включён!</b>\nВсе фото и описания будут загружаться на сайт.\n\n${CAPTION_FORMAT_HELP}`,
+      { remove_keyboard: true },
+    );
+    return;
+  }
+
+  const secretCmdMatch = rawText.match(/^\/(?:upload|owner|secret)\s+(.+)$/i);
+  if (secretCmdMatch) {
+    const providedSecret = secretCmdMatch[1].trim();
+    if (config.telegramOwnerSecret && safeEqual(providedSecret, config.telegramOwnerSecret)) {
+      ownerPreviewCustomerMode.delete(userId);
+      authorizedOwnerSessions.set(userId, Date.now() + OWNER_SESSION_TTL_MS);
+      await sendTelegramMessage(
+        chatId,
+        `🔐 <b>Владелец подтверждён!</b>\nОтправьте следующие фото и описание — они сразу попадут на сайт.\n\n${CAPTION_FORMAT_HELP}\n\n<i>Для возврата в режим покупателя отправьте /customer</i>`,
+        { remove_keyboard: true },
+      );
+    } else {
+      await sendTelegramMessage(chatId, '⛔️ Неверный код доступа.');
+    }
+    return;
+  }
+
+  // Auto-detect owner (ADMIN_TELEGRAM_ID or unlocked via secret command)
+  if (!isTelegramOwner(userId)) {
     await handleTelegramCustomerMessage(message);
     return;
   }
 
-  const chatId = message.chat.id;
-
-  // --- Text messages & Q&A replies (Admin) -----------------------------------
+  // --- Text messages & Q&A replies (Owner) -----------------------------------
   if (!message.photo || message.photo.length === 0) {
     const text = message.text ?? '';
     if (text.startsWith('/start') || text.startsWith('/help')) {
       pendingSessions.delete(chatId);
       await sendTelegramMessage(
         chatId,
-        `👋 <b>Бот магазина Marvarid Girls</b>\n\n${CAPTION_FORMAT_HELP}`,
+        `👋 <b>Бот магазина Marvarid Girls (Владелец)</b>\n\n${CAPTION_FORMAT_HELP}\n\n<i>Чтобы посмотреть бота глазами клиента, отправьте /customer</i>`,
         { remove_keyboard: true },
       );
       return;
@@ -2042,7 +2144,7 @@ async function handleTelegramUpdate(update: TgUpdate): Promise<void> {
     return;
   }
 
-  // --- Photo(s) (Admin) ------------------------------------------------------
+  // --- Photo(s) (Owner -> Website R2 + Supabase) -----------------------------
   const best = largestPhoto(message.photo);
   if (!best) return;
 

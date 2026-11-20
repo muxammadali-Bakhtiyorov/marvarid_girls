@@ -90,32 +90,11 @@ export function Navbar({
           Marvarid <span className="text-rose-600">Girls</span>
         </button>
 
-        {/* Zone 2: Desktop single-line typography navigation links */}
+        {/* Zone 2: Admin shortcut for verified store admins */}
         <nav
           aria-label="Primary Navigation"
           className="hidden lg:flex items-center gap-5 text-sm font-medium"
         >
-          {NAV_CATEGORIES.map((category) => {
-            const isSelected =
-              activeRoute !== 'admin' && activeRoute !== 'profile' && activeCategory === category;
-            return (
-              <button
-                key={category}
-                type="button"
-                onClick={() => onNavigateStorefront(category)}
-                className={`relative py-1 whitespace-nowrap shrink-0 transition-colors duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-600 rounded ${
-                  isSelected
-                    ? 'text-zinc-950 font-semibold'
-                    : 'text-zinc-600 hover:text-zinc-950'
-                }`}
-              >
-                {categoryLabel(category)}
-                {isSelected && (
-                  <span className="absolute inset-x-0 -bottom-0.5 h-0.5 bg-rose-600 rounded-full" />
-                )}
-              </button>
-            );
-          })}
           {isAdmin && (
             <button
               type="button"

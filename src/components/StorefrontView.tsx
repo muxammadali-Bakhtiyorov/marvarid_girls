@@ -122,6 +122,8 @@ export function StorefrontView({
                 <SafeImage
                   src={HERO_LOOKBOOK_IMAGE}
                   alt={t.hero.imageAlt}
+                  loading="eager"
+                  fetchPriority="high"
                   className="w-full h-full object-cover object-center"
                 />
               </div>
@@ -362,7 +364,7 @@ export function StorefrontView({
           </div>
         ) : (
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-7">
-            {products.map((product) => {
+            {products.map((product, index) => {
               const localized = getLocalizedProductText(product.id, lang, {
                 title: product.title,
                 description: product.description,
@@ -392,6 +394,8 @@ export function StorefrontView({
                     <SafeImage
                       src={product.images[0]}
                       alt={localized.title}
+                      loading={index < 2 ? 'eager' : 'lazy'}
+                      fetchPriority={index === 0 ? 'high' : 'auto'}
                       className="w-full h-full object-cover object-center group-hover:scale-[1.03] transition-transform duration-300"
                     />
                   </button>

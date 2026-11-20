@@ -3,19 +3,32 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react';
 import { CheckCircle2, AlertCircle } from 'lucide-react';
 import type { User } from 'firebase/auth';
-import { AdminDashboardView } from './components/AdminDashboardView';
-import { AssistantDrawer } from './components/AssistantDrawer';
-import { CartDrawer } from './components/CartDrawer';
 import { Footer } from './components/Footer';
 import { Navbar, type ActiveRoute } from './components/Navbar';
-import { ProductDetailView } from './components/ProductDetailView';
-import { ProfileView } from './components/ProfileView';
-import { SizeGuideModal } from './components/SizeGuideModal';
 import { StorefrontView } from './components/StorefrontView';
 import { INITIAL_ORDERS, INITIAL_PRODUCTS, INITIAL_PROMOS } from './data/initialStoreData';
+
+const AdminDashboardView = lazy(() =>
+  import('./components/AdminDashboardView').then((m) => ({ default: m.AdminDashboardView })),
+);
+const AssistantDrawer = lazy(() =>
+  import('./components/AssistantDrawer').then((m) => ({ default: m.AssistantDrawer })),
+);
+const CartDrawer = lazy(() =>
+  import('./components/CartDrawer').then((m) => ({ default: m.CartDrawer })),
+);
+const ProductDetailView = lazy(() =>
+  import('./components/ProductDetailView').then((m) => ({ default: m.ProductDetailView })),
+);
+const ProfileView = lazy(() =>
+  import('./components/ProfileView').then((m) => ({ default: m.ProfileView })),
+);
+const SizeGuideModal = lazy(() =>
+  import('./components/SizeGuideModal').then((m) => ({ default: m.SizeGuideModal })),
+);
 import { getLocalizedProductText, TRANSLATIONS, type Language } from './i18n/translations';
 import {
   auth,
@@ -75,6 +88,26 @@ interface ToastState {
 const LANG_STORAGE_KEY = 'marvarid_lang';
 const ADMIN_KEY_STORAGE_KEY = 'marvarid_admin_key';
 const CONTACT_CACHE_KEY = 'marvarid_user_contact';
+const PRODUCTS_CACHE_KEY = 'marvarid_cached_products_v1';
+
+function getCachedLiveProducts(): Product[] {
+  try {
+    const raw = window.localStorage.getItem(PRODUCTS_CACHE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    return Array.isArray(parsed) ? (parsed as Product[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function setCachedLiveProducts(items: Product[]): void {
+  try {
+    window.localStorage.setItem(PRODUCTS_CACHE_KEY, JSON.stringify(items.slice(0, 60)));
+  } catch {
+    // ignore storage quota errors
+  }
+}
 
 function getInitialLanguage(): Language {
   try {
@@ -176,7 +209,9 @@ export default function App() {
   const [apiBaseUrl, setApiBaseUrl] = useState<string | null>(() =>
     CONFIGURED_API_URL !== '' ? CONFIGURED_API_URL : null,
   );
-  const [isCatalogLoading, setIsCatalogLoading] = useState<boolean>(CONFIGURED_API_URL !== '');
+  const [isCatalogLoading, setIsCatalogLoading] = useState<boolean>(
+    () => CONFIGURED_API_URL !== '' && getCachedLiveProducts().length === 0,
+  );
   const [isAdminSyncing, setIsAdminSyncing] = useState(false);
   const [adminKey, setAdminKey] = useState<string>(getInitialAdminKey);
   const [needsAdminKey, setNeedsAdminKey] = useState(false);
@@ -184,7 +219,7 @@ export default function App() {
 
   // Store state
   const [products, setProducts] = useState<Product[]>(() =>
-    CONFIGURED_API_URL !== '' ? [] : INITIAL_PRODUCTS,
+    CONFIGURED_API_URL !== '' ? getCachedLiveProducts() : INITIAL_PRODUCTS,
   );
   const [orders, setOrders] = useState<Order[]>(() =>
     CONFIGURED_API_URL !== '' ? [] : INITIAL_ORDERS,
@@ -306,6 +341,7 @@ export default function App() {
           ]);
           if (cancelled) return;
           setProducts(liveProducts);
+          setCachedLiveProducts(liveProducts);
           if (livePromos.length > 0) setPromos(livePromos);
           if (liveProducts[0]) setSelectedProductId(liveProducts[0].id);
         } catch (err) {
@@ -1013,72 +1049,78 @@ export default function App() {
         )}
 
         {activeRoute === 'pdp' && activeProduct && (
-          <ProductDetailView
-            lang={lang}
-            product={activeProduct}
-            relatedProducts={relatedProducts}
-            onBack={() => handleNavigateStorefront()}
-            onAddToBag={handleAddToBag}
-            onOpenSizeGuide={() => setIsSizeGuideOpen(true)}
-            onSelectProduct={handleOpenProduct}
-            onAskAi={(prod) => handleOpenAssistant(prod)}
-          />
+          <Suspense fallback={<div className="py-24 text-center text-xs text-zinc-400">...</div>}>
+            <ProductDetailView
+              lang={lang}
+              product={activeProduct}
+              relatedProducts={relatedProducts}
+              onBack={() => handleNavigateStorefront()}
+              onAddToBag={handleAddToBag}
+              onOpenSizeGuide={() => setIsSizeGuideOpen(true)}
+              onSelectProduct={handleOpenProduct}
+              onAskAi={(prod) => handleOpenAssistant(prod)}
+            />
+          </Suspense>
         )}
 
         {activeRoute === 'profile' && (
-          <ProfileView
-            lang={lang}
-            user={userProfile}
-            orders={myOrders}
-            isLoadingOrders={isLoadingMyOrders}
-            isSigningIn={isSigningIn}
-            onSignInGoogle={handleSignInGoogle}
-            onSignOut={handleSignOut}
-            onSaveContact={handleSaveContact}
-            onCancelOrder={handleCancelMyOrder}
-            onRefreshOrders={refreshMyOrders}
-            onBrowseStore={() => handleNavigateStorefront('All')}
-            onOpenAdmin={userProfile?.isAdmin ? handleNavigateAdmin : undefined}
-          />
+          <Suspense fallback={<div className="py-24 text-center text-xs text-zinc-400">...</div>}>
+            <ProfileView
+              lang={lang}
+              user={userProfile}
+              orders={myOrders}
+              isLoadingOrders={isLoadingMyOrders}
+              isSigningIn={isSigningIn}
+              onSignInGoogle={handleSignInGoogle}
+              onSignOut={handleSignOut}
+              onSaveContact={handleSaveContact}
+              onCancelOrder={handleCancelMyOrder}
+              onRefreshOrders={refreshMyOrders}
+              onBrowseStore={() => handleNavigateStorefront('All')}
+              onOpenAdmin={userProfile?.isAdmin ? handleNavigateAdmin : undefined}
+            />
+          </Suspense>
         )}
 
         {activeRoute === 'admin' && (
-          <AdminDashboardView
-            lang={lang}
-            products={products}
-            orders={orders}
-            promos={promos}
-            isLiveMode={isLiveMode}
-            isSyncing={isAdminSyncing}
-            needsAdminKey={apiBaseUrl !== null ? needsAdminKey : demoNeedsAdminAuth}
-            adminKeyError={adminKeyError}
-            onUnlockAdminKey={handleUnlockAdminKey}
-            onSignInGoogle={handleSignInGoogle}
-            onRefreshAdmin={() => {
-              if (apiBaseUrl !== null) {
-                void syncAdminData(apiBaseUrl, adminKey, true);
-              }
-            }}
-            onUpdateProductStatus={(id, status) => {
-              void handleUpdateProductStatus(id, status);
-            }}
-            onAdjustStock={(id, size, delta) => {
-              void handleAdjustStock(id, size, delta);
-            }}
-            onAddTelegramDraft={handleAddTelegramDraft}
-            onDeleteProduct={handleDeleteProduct}
-            onCleanupProducts={handleCleanupProducts}
-            onUpdateOrderStatus={(id, status) => {
-              void handleUpdateOrderStatus(id, status);
-            }}
-            onCreatePromo={(promo) => {
-              void handleCreatePromo(promo);
-            }}
-            onTogglePromo={(id) => {
-              void handleTogglePromo(id);
-            }}
-            onViewProductInStore={handleOpenProduct}
-          />
+          <Suspense fallback={<div className="py-24 text-center text-xs text-zinc-400">...</div>}>
+            <AdminDashboardView
+              lang={lang}
+              products={products}
+              orders={orders}
+              promos={promos}
+              isLiveMode={isLiveMode}
+              isSyncing={isAdminSyncing}
+              needsAdminKey={apiBaseUrl !== null ? needsAdminKey : demoNeedsAdminAuth}
+              adminKeyError={adminKeyError}
+              onUnlockAdminKey={handleUnlockAdminKey}
+              onSignInGoogle={handleSignInGoogle}
+              onRefreshAdmin={() => {
+                if (apiBaseUrl !== null) {
+                  void syncAdminData(apiBaseUrl, adminKey, true);
+                }
+              }}
+              onUpdateProductStatus={(id, status) => {
+                void handleUpdateProductStatus(id, status);
+              }}
+              onAdjustStock={(id, size, delta) => {
+                void handleAdjustStock(id, size, delta);
+              }}
+              onAddTelegramDraft={handleAddTelegramDraft}
+              onDeleteProduct={handleDeleteProduct}
+              onCleanupProducts={handleCleanupProducts}
+              onUpdateOrderStatus={(id, status) => {
+                void handleUpdateOrderStatus(id, status);
+              }}
+              onCreatePromo={(promo) => {
+                void handleCreatePromo(promo);
+              }}
+              onTogglePromo={(id) => {
+                void handleTogglePromo(id);
+              }}
+              onViewProductInStore={handleOpenProduct}
+            />
+          </Suspense>
         )}
       </main>
 
@@ -1096,55 +1138,63 @@ export default function App() {
         onOpenAdmin={handleNavigateAdmin}
       />
 
-      <CartDrawer
-        lang={lang}
-        isOpen={isBagOpen}
-        cart={cart}
-        products={products}
-        promos={promos}
-        user={userProfile}
-        isSigningIn={isSigningIn}
-        onSignInGoogle={handleSignInGoogle}
-        onSaveContact={handleSaveContact}
-        onOpenAssistant={() => {
-          setIsBagOpen(false);
-          handleOpenAssistant(null);
-        }}
-        onClose={() => setIsBagOpen(false)}
-        onUpdateQty={handleUpdateQty}
-        onRemoveItem={handleRemoveItem}
-        onCheckOrderStatus={
-          apiBaseUrl !== null
-            ? async (orderId: string) => {
-                const updated = await fetchOrderStatusApi(apiBaseUrl, orderId);
-                setOrders((prev) =>
-                  prev.map((o) => (o.id === orderId ? { ...o, status: updated.status } : o)),
-                );
-                setMyOrders((prev) =>
-                  prev.map((o) => (o.id === orderId ? { ...o, status: updated.status } : o)),
-                );
-                return updated;
-              }
-            : undefined
-        }
-        onPlaceOrder={handlePlaceOrder}
-      />
+      <Suspense fallback={null}>
+        {isBagOpen && (
+          <CartDrawer
+            lang={lang}
+            isOpen={isBagOpen}
+            cart={cart}
+            products={products}
+            promos={promos}
+            user={userProfile}
+            isSigningIn={isSigningIn}
+            onSignInGoogle={handleSignInGoogle}
+            onSaveContact={handleSaveContact}
+            onOpenAssistant={() => {
+              setIsBagOpen(false);
+              handleOpenAssistant(null);
+            }}
+            onClose={() => setIsBagOpen(false)}
+            onUpdateQty={handleUpdateQty}
+            onRemoveItem={handleRemoveItem}
+            onCheckOrderStatus={
+              apiBaseUrl !== null
+                ? async (orderId: string) => {
+                    const updated = await fetchOrderStatusApi(apiBaseUrl, orderId);
+                    setOrders((prev) =>
+                      prev.map((o) => (o.id === orderId ? { ...o, status: updated.status } : o)),
+                    );
+                    setMyOrders((prev) =>
+                      prev.map((o) => (o.id === orderId ? { ...o, status: updated.status } : o)),
+                    );
+                    return updated;
+                  }
+                : undefined
+            }
+            onPlaceOrder={handlePlaceOrder}
+          />
+        )}
 
-      <AssistantDrawer
-        lang={lang}
-        isOpen={isAssistantOpen}
-        apiBaseUrl={apiBaseUrl}
-        products={products}
-        contextProduct={assistantProduct}
-        onClearContextProduct={() => setAssistantProduct(null)}
-        onClose={() => setIsAssistantOpen(false)}
-      />
+        {isAssistantOpen && (
+          <AssistantDrawer
+            lang={lang}
+            isOpen={isAssistantOpen}
+            apiBaseUrl={apiBaseUrl}
+            products={products}
+            contextProduct={assistantProduct}
+            onClearContextProduct={() => setAssistantProduct(null)}
+            onClose={() => setIsAssistantOpen(false)}
+          />
+        )}
 
-      <SizeGuideModal
-        lang={lang}
-        isOpen={isSizeGuideOpen}
-        onClose={() => setIsSizeGuideOpen(false)}
-      />
+        {isSizeGuideOpen && (
+          <SizeGuideModal
+            lang={lang}
+            isOpen={isSizeGuideOpen}
+            onClose={() => setIsSizeGuideOpen(false)}
+          />
+        )}
+      </Suspense>
 
       {toast && (
         <div

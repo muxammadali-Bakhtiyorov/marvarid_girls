@@ -35,6 +35,90 @@ function checkAiRateLimit(ip: string): boolean {
   return entry.count <= maxHits;
 }
 
+const STORE_PHONES = '+998 33 571 11 12 | +998 33 571 11 13';
+const STORE_TG = 'https://t.me/marvarid_girls';
+const STORE_IG = 'https://instagram.com/marvarid_girls';
+const STORE_MAP = 'https://www.google.com/maps?q=41.347091,69.199376&ll=41.347091,69.199376&z=16';
+
+function matchDeterministicPreviewFaq(params: {
+  question: string;
+  lang: 'ru' | 'uz' | 'en';
+  focusedProduct: Record<string, unknown> | null;
+}): string | null {
+  const q = params.question.trim().toLowerCase();
+  if (!q) return null;
+  const pick = (uz: string, ru: string, en: string) =>
+    params.lang === 'uz' ? uz : params.lang === 'en' ? en : ru;
+
+  const words = q.split(/\s+/).filter(Boolean).length;
+  if (
+    words <= 4 &&
+    /\b(?:assalom|salom|привет|здравствуй|салом|hello|hi|rahmat|спасибо|thanks)\b/i.test(q)
+  ) {
+    return /\b(?:rahmat|спасибо|thanks)\b/i.test(q)
+      ? pick('Arzimaydi! 🌸', 'Всегда рады помочь! 🌸', 'You’re welcome! 🌸')
+      : pick(
+          'Assalomu alaykum! 🌸 Narx, o‘lcham, manzil yoki aloqa bo‘yicha savolingizni yozing!',
+          'Assalomu alaykum! 🌸 Спрашивайте о размерах, ценах, адресе или доставке!',
+          'Assalomu alaykum! 🌸 Ask about sizes, prices, location, or contacts!',
+        );
+  }
+
+  const hasGarment = /(?:koylak|ko'ylak|xudi|hoodie|dress|плать|худи|джинс|jinsi|komplekt|комплект|narx|qancha|сколько|стоит|цена|bormi|chiqtimi|есть ли|how much|price)/i.test(q);
+  if (
+    /(?:telefon|raqam|nomer|bog'lan|boglan|aloqa|телефон|номер|контакт|позвон|связ|phone|call|contact|tg|канал|kanal|t\.me|channel|соцсет)/i.test(q) ||
+    (/(?:insta|instagram|инст)/i.test(q) && !hasGarment)
+  ) {
+    return pick(
+      `📞 Aloqa: ${STORE_PHONES}\n📣 Telegram: ${STORE_TG}\n📸 Instagram: @marvarid_girls (${STORE_IG})`,
+      `📞 Контакты: ${STORE_PHONES}\n📣 Telegram: ${STORE_TG}\n📸 Instagram: @marvarid_girls (${STORE_IG})`,
+      `📞 Phones: ${STORE_PHONES}\n📣 Telegram: ${STORE_TG}\n📸 Instagram: @marvarid_girls (${STORE_IG})`,
+    );
+  }
+
+  if (/(?:manzil|qayer|lokatsiy|xarita|olib ket|yetkaz|dostavk|yandex|yandeks|ish vaqt|адрес|где\b|локац|карт|самовывоз|доставк|яндекс|график|location|address|where\b|maps|pickup|delivery|hours)/i.test(q)) {
+    return pick(
+      `📍 Manzil: Shayxontohur tumani, Onkologiya shifoxonasi yonida.\n🗺 ${STORE_MAP}\n🕒 10:00 – 20:00 | Yandex Delivery | Tel: ${STORE_PHONES}`,
+      `📍 Самовывоз: Шайхантахурский р-н, рядом с Онкологической больницей.\n🗺 ${STORE_MAP}\n🕒 10:00 – 20:00 | Яндекс Доставка | Тел: ${STORE_PHONES}`,
+      `📍 Pickup: Shaykhantahur district, near Oncology Hospital.\n🗺 ${STORE_MAP}\n🕒 10:00 – 20:00 | Yandex Delivery | Phone: ${STORE_PHONES}`,
+    );
+  }
+
+  const asksSize = /(?:таблиц|размер|подойд|сидит|маломер|большемер|рост\b|груд|тали|бедр|jadval|o'lcham|olcham|razmer|sig'ad|sigad|to'g'ri kel|togri kel|mos kel|bo'y|boy\b|fit|fitting|size chart|size guide|measure|height)/i.test(q);
+  const asksPrice = /(?:сколько|стоит|цена|нарх|narx|qancha|how much|price|cost|bormi|есть ли)/i.test(q);
+  if (asksSize && (!asksPrice || /(?:таблиц|jadval|chart|guide|сидит|подойд|fit|bo'y|рост|sm|cm|см)/i.test(q))) {
+    return pick(
+      '📏 O‘lchamlar jadvali (8–16 yosh):\n• 8–9y: 128–134 sm\n• 10–11y: 140–146 sm\n• 12–13y: 152–158 sm\n• 14–16y: 164–170 sm\n💡 Ikki o‘lcham orasida bo‘lsa kattaroq o‘lcham oling.',
+      '📏 Таблица размеров (8–16 лет):\n• 8–9y: рост 128–134 см | грудь 66–69 | талия 58–60 | бёдра 70–73 см\n• 10–11y: рост 140–146 см | грудь 72–75 | талия 62–64 | бёдра 76–79 см\n• 12–13y: рост 152–158 см | грудь 78–82 | талия 65–68 | бёдра 82–86 см\n• 14–16y: рост 164–170 см | грудь 84–88 | талия 68–72 | бёдра 88–92 см',
+      '📏 Size Guide (8–16y):\n• 8–9y: 128–134 cm\n• 10–11y: 140–146 cm\n• 12–13y: 152–158 cm\n• 14–16y: 164–170 cm',
+    );
+  }
+
+  if (/(?:payme|click|uzum|оплат|карт|to'lov|tolov|karta|payment|pay\b)/i.test(q)) {
+    return pick(
+      '💳 Payme, Click va Uzum orqali to‘lov mavjud. To‘lanmagan buyurtmani «Profil» bo‘limida bekor qilish mumkin.',
+      '💳 Принимаем Payme, Click и Uzum. Неоплаченный заказ можно отменить в разделе «Профиль».',
+      '💳 We accept Payme, Click, and Uzum. Unpaid orders can be cancelled in your Profile.',
+    );
+  }
+
+  if (/(?:возврат|обмен|отмен|qaytar|almashtir|bekor|return|exchange|cancel)/i.test(q)) {
+    return pick(
+      `🔄 14 kun ichida o‘lchamni almashtirish mumkin. Tel: ${STORE_PHONES}`,
+      `🔄 Обмен размера в течение 14 дней. Тел: ${STORE_PHONES}`,
+      `🔄 14-day size exchange available. Phone: ${STORE_PHONES}`,
+    );
+  }
+
+  if (params.focusedProduct && asksPrice) {
+    const title = String(params.focusedProduct.title ?? 'Item');
+    const price = Number(params.focusedProduct.priceUzs ?? 0);
+    return `${title} — ${price.toLocaleString('en-US').replace(/,/g, ' ')} UZS`;
+  }
+
+  return null;
+}
+
 async function startServer() {
   const app = express();
   app.set('trust proxy', 1);
@@ -73,6 +157,16 @@ async function startServer() {
       return;
     }
 
+    const quickAnswer = matchDeterministicPreviewFaq({
+      question,
+      lang,
+      focusedProduct: body.product ?? null,
+    });
+    if (quickAnswer) {
+      res.status(200).json({ ok: true, answer: quickAnswer });
+      return;
+    }
+
     const ai = buildAiClient();
     if (!ai) {
       res.status(503).json({
@@ -83,64 +177,48 @@ async function startServer() {
     }
 
     const catalogLines = Array.isArray(body.catalog)
-      ? body.catalog.slice(0, 40).map((item) => {
+      ? body.catalog.slice(0, 25).map((item) => {
           const sizes = item.ageSizes
             ? Object.entries(item.ageSizes)
+                .filter(([, v]) => Number(v) > 0)
                 .map(([k, v]) => `${k}:${v}`)
-                .join(', ')
-            : 'ask';
-          return `- ${item.title ?? 'Item'} (${item.category ?? 'General'}) | ${Number(
+                .join(',')
+            : '0';
+          return `${item.title ?? 'Item'}|${item.category ?? ''}|${Number(
             item.priceUzs ?? 0,
-          ).toLocaleString('en-US')} UZS | Sizes: ${sizes}`;
+          )}|${sizes}`;
         })
       : [];
 
     const focusedProduct = body.product
-      ? `\nCurrently viewed product: ${JSON.stringify({
+      ? `\nFocused: ${JSON.stringify({
           title: body.product.title,
-          category: body.product.category,
           priceUzs: body.product.priceUzs,
           ageSizes: body.product.ageSizes,
           fabric: body.product.fabric,
-          care: body.product.care,
-          description: body.product.description,
         })}`
       : '';
 
     const historyText = Array.isArray(body.history)
       ? body.history
-          .slice(-6)
-          .map((h) => `${h.role === 'user' ? 'Customer' : 'Assistant'}: ${String(h.text ?? '').slice(0, 400)}`)
+          .slice(-4)
+          .map((h) => `${h.role === 'user' ? 'U' : 'A'}: ${String(h.text ?? '').slice(0, 220)}`)
           .join('\n')
       : '';
 
-    const systemInstruction = `You are the helpful customer assistant for Marvarid Girls (a trendy clothing store in Tashkent, Uzbekistan for girls aged 8-16).
-Reply in language code "${lang}" ("ru" = Russian, "uz" = Uzbek Latin, "en" = English) unless the customer writes in another language, in which case match their language.
-Keep answers concise, friendly, and accurate. Never invent stock numbers or prices not shown in the catalog.
-
-Store facts:
-- Age sizes & height chart:
-  * 8-9y: height 128-137 cm
-  * 10-11y: height 138-149 cm
-  * 12-13y: height 150-160 cm
-  * 14-16y: height 161-170 cm
-  Tip: For hoodies, outerwear, or between heights, suggest sizing up.
-- Payments accepted: Payme, Click, Uzum. Users sign in with Google (or use the Telegram Mini App) to checkout and track orders.
-- Unpaid orders (status "pending" or "processing") can be cancelled directly in "My Profile & Orders", which restores stock automatically.
-- Delivery: Yandex Delivery across Tashkent (paid at Yandex rate), OR free local pickup in Shaykhantahur district near the Oncology Hospital (Google Maps: https://www.google.com/maps?q=41.347091,69.199376&ll=41.347091,69.199376&z=16).
-- Promo codes customers can try if asked: SCHOOL15 (15% off), MARVARID50 (50 000 UZS off orders over 200 000 UZS).
-- 14-day size exchange on unworn items with tags.
-
-Live catalog snapshot:
-${catalogLines.join('\n') || 'Catalog items not attached.'}${focusedProduct}`;
+    const systemInstruction = `Marvarid Girls assistant (Tashkent, girls 8-16). Reply in "${lang}". Only cite prices/stock from Catalog.
+Contacts: ${STORE_PHONES} | TG: ${STORE_TG} | IG: @marvarid_girls | Map: ${STORE_MAP}
+Catalog:
+${catalogLines.join('\n') || 'Empty'}${focusedProduct}`;
 
     try {
-      const prompt = historyText ? `${historyText}\nCustomer: ${question}` : question;
+      const prompt = historyText ? `${historyText}\nU: ${question}` : question;
       const response = await ai.models.generateContent({
         model: GEMINI_MODEL,
         contents: prompt,
         config: {
           systemInstruction,
+          maxOutputTokens: 260,
         },
       });
 

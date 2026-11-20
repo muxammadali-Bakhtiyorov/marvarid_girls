@@ -181,6 +181,36 @@ export function Footer({
                   </a>
                 </div>
               </li>
+              <li className="pt-1 space-y-1 text-[11px]">
+                <div className="flex flex-wrap items-center gap-2 font-semibold text-zinc-700">
+                  <a href="tel:+998335711112" className="hover:text-rose-600">
+                    +998 33 571 11 12
+                  </a>
+                  <span className="text-zinc-300" aria-hidden="true">·</span>
+                  <a href="tel:+998335711113" className="hover:text-rose-600">
+                    +998 33 571 11 13
+                  </a>
+                </div>
+                <div className="flex flex-wrap items-center gap-2.5 font-semibold">
+                  <a
+                    href="https://t.me/marvarid_girls"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="text-rose-600 hover:text-rose-700"
+                  >
+                    Telegram
+                  </a>
+                  <span className="text-zinc-300" aria-hidden="true">·</span>
+                  <a
+                    href="https://instagram.com/marvarid_girls"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="text-zinc-700 hover:text-rose-600"
+                  >
+                    Instagram @marvarid_girls
+                  </a>
+                </div>
+              </li>
             </ul>
           </div>
         </div>

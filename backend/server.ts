@@ -211,10 +211,10 @@ if (!config.allowedOrigin) {
   );
 }
 
-/** Image pipeline constants. */
-const IMAGE_MAX_WIDTH_PX = 1000;
-const IMAGE_TARGET_MAX_BYTES = 200 * 1024; // ~200KB
-const WEBP_QUALITY_STEPS: readonly number[] = [82, 72, 62, 52, 42, 32];
+/** Image pipeline constants (tuned for fast mobile & Telegram Mini App loading). */
+const IMAGE_MAX_WIDTH_PX = 800;
+const IMAGE_TARGET_MAX_BYTES = 110 * 1024; // ~110KB
+const WEBP_QUALITY_STEPS: readonly number[] = [78, 68, 58, 48, 38, 28];
 const MAX_IMAGES_PER_PRODUCT = 10; // Telegram albums hold at most 10 items
 const ALBUM_FLUSH_DELAY_MS = 2000; // wait this long for remaining album parts
 const TELEGRAM_TIMEOUT_MS = 20_000;
@@ -327,6 +327,7 @@ interface ProductRow {
   category: string;
   images: string[];
   status: string;
+  created_at?: string;
 }
 
 /** Error whose message is safe to show to the admin in Telegram. */
@@ -1220,7 +1221,7 @@ async function getPublishedCatalogSnapshot(): Promise<ProductRow[]> {
   }
   const { data, error } = await supabase
     .from('products')
-    .select('id,title,price_uzs,age_sizes,category,images,status')
+    .select('id,title,price_uzs,age_sizes,category,images,status,created_at')
     .eq('status', 'published')
     .order('created_at', { ascending: false })
     .limit(60);
@@ -1233,30 +1234,213 @@ async function getPublishedCatalogSnapshot(): Promise<ProductRow[]> {
   return rows;
 }
 
-const STORE_KNOWLEDGE_PROMPT = `Store facts for Marvarid Girls (Tashkent, Uzbekistan, trendy girls' clothing ages 8–16):
-- Age sizes & height chart:
-  * 8-9y: height 128–137 cm
-  * 10-11y: height 138–149 cm
-  * 12-13y: height 150–160 cm
-  * 14-16y: height 161–170 cm
-  Tip: For hoodies, outerwear, or between heights, suggest sizing up.
-- Payments accepted: Payme, Click, Uzum. Customers sign in with Google on the website or use the Telegram Mini App to order and track their orders.
-- Unpaid orders (status pending or processing) can be cancelled in "My Profile & Orders" on the website/Mini App, which automatically restores stock.
-- Delivery: Yandex Delivery across Tashkent (paid by customer at Yandex rate) OR free local pickup in Shaykhantahur district near the Oncology Hospital.
-- Map pin: https://www.google.com/maps?q=41.347091,69.199376&ll=41.347091,69.199376&z=16
-- Promo codes: SCHOOL15 (15% off), MARVARID50 (50 000 UZS off orders over 200 000 UZS).
-- 14-day size exchange on unworn items with tags.`;
+const STORE_PHONES_DISPLAY = '+998 33 571 11 12 | +998 33 571 11 13';
+const STORE_TELEGRAM_CHANNEL = 'https://t.me/marvarid_girls';
+const STORE_INSTAGRAM_URL = 'https://instagram.com/marvarid_girls';
+const STORE_MAPS_URL =
+  'https://www.google.com/maps?q=41.347091,69.199376&ll=41.347091,69.199376&z=16';
+
+const STORE_KNOWLEDGE_PROMPT = `Store: Marvarid Girls (Tashkent, girls 8–16y).
+Sizes: 8-9y (128-134cm), 10-11y (140-146cm), 12-13y (152-158cm), 14-16y (164-170cm).
+Pay: Payme, Click, Uzum. Pickup: Shaykhantahur near Oncology Hospital. Delivery: Yandex Tashkent.
+Contacts: ${STORE_PHONES_DISPLAY} | TG: ${STORE_TELEGRAM_CHANNEL} | IG: @marvarid_girls
+Promos: SCHOOL15 (15%), MARVARID50 (50k off 200k+). 14-day exchange.`;
+
+interface CompactCatalogItem {
+  id: string;
+  title: string;
+  category: string;
+  priceUzs: number;
+  ageSizes: Record<string, number>;
+}
+
+/**
+ * Zero-token deterministic FAQ & catalog matcher.
+ * Handles location, contacts (TG/IG/phones), fitting & size chart, payments,
+ * returns, greetings, empty catalog, and direct focused-item stock/price checks
+ * without consuming Gemini API tokens.
+ */
+function matchDeterministicFaq(params: {
+  question: string;
+  lang: 'ru' | 'uz' | 'en';
+  catalog: CompactCatalogItem[];
+  focusedProduct?: Record<string, unknown> | null;
+}): { answer: string; matchedProductId: string | null } | null {
+  const q = params.question.trim().toLowerCase();
+  if (!q) return null;
+
+  const lang = params.lang;
+  const pick = (uz: string, ru: string, en: string) =>
+    lang === 'uz' ? uz : lang === 'en' ? en : ru;
+
+  // 1. Short greetings & thank-yous
+  const wordCount = q.split(/\s+/).filter(Boolean).length;
+  if (
+    wordCount <= 4 &&
+    /\b(?:assalom|salom|привет|здравствуй|салом|hello|hi|hey|rahmat|спасибо|thanks|thank)\b/i.test(
+      q,
+    )
+  ) {
+    if (/\b(?:rahmat|спасибо|thanks|thank)\b/i.test(q)) {
+      return {
+        answer: pick(
+          'Arzimaydi! 🌸 Yana savollar bo‘lsa bemalol yozing yoki katalogga qarang.',
+          'Всегда рады помочь! 🌸 Если появятся вопросы — пишите или открывайте каталог.',
+          'You’re welcome! 🌸 Feel free to ask anytime or browse our catalog.',
+        ),
+        matchedProductId: null,
+      };
+    }
+    return {
+      answer: pick(
+        'Assalomu alaykum! 🌸 Marvarid Girls do‘koniga xush kelibsiz. Narx, o‘lcham, manzil yoki aloqa bo‘yicha savolingizni yozing!',
+        'Assalomu alaykum! 🌸 Добро пожаловать в Marvarid Girls! Напишите, что вас интересует: размеры, цена, адрес или доставка.',
+        'Assalomu alaykum! 🌸 Welcome to Marvarid Girls! Ask about sizes, prices, location, or contacts.',
+      ),
+      matchedProductId: null,
+    };
+  }
+
+  // Detect garment / price intent so questions like "instagramdagi yashil koylak chiqtimi?" don't get hijacked
+  const hasGarmentOrPriceWord =
+    /(?:koylak|ko'ylak|xudi|hoodie|dress|плать|худи|джинс|jinsi|shim|kostyum|komplekt|комплект|yubka|юбк|kurtka|куртк|futbolk|narx|qancha|сколько|стоит|цена|bormi|chiqtimi|keldimi|есть ли|how much|price|cost)/i.test(
+      q,
+    );
+
+  // 2. Contacts, Telegram channel, Instagram, Phone numbers
+  const asksContacts =
+    /(?:telefon|raqam|nomer|bog'lan|boglan|aloqa|телефон|номер|контакт|позвон|связ|phone|call|contact|tg|канал|kanal|t\.me|channel|соцсет)/i.test(
+      q,
+    ) || (/(?:insta|instagram|инст)/i.test(q) && !hasGarmentOrPriceWord);
+
+  if (asksContacts) {
+    return {
+      answer: pick(
+        `📞 Aloqa raqamlari:\n• +998 33 571 11 12\n• +998 33 571 11 13\n\n📣 Telegram kanal: ${STORE_TELEGRAM_CHANNEL}\n📸 Instagram: @marvarid_girls (${STORE_INSTAGRAM_URL})`,
+        `📞 Контакты магазина:\n• +998 33 571 11 12\n• +998 33 571 11 13\n\n📣 Telegram-канал: ${STORE_TELEGRAM_CHANNEL}\n📸 Instagram: @marvarid_girls (${STORE_INSTAGRAM_URL})`,
+        `📞 Store Phones:\n• +998 33 571 11 12\n• +998 33 571 11 13\n\n📣 Telegram Channel: ${STORE_TELEGRAM_CHANNEL}\n📸 Instagram: @marvarid_girls (${STORE_INSTAGRAM_URL})`,
+      ),
+      matchedProductId: null,
+    };
+  }
+
+  // 3. Location, Pickup, Yandex Delivery & Hours
+  const asksLocation =
+    /(?:manzil|qayer|qayda|lokatsiy|xarita|kart|olib ket|yetkaz|dostavk|yandeks|yandex|ish vaqt|nechigacha|адрес|где\b|локац|карт|самовывоз|доставк|яндекс|график|режим|шайхант|онколог|location|address|where\b|maps|pickup|delivery|hours|open)/i.test(
+      q,
+    );
+
+  if (asksLocation) {
+    return {
+      answer: pick(
+        `📍 Manzil (Olib ketish): Toshkent, Shayxontohur tumani, Onkologiya shifoxonasi yonida.\n🗺 Google Maps: ${STORE_MAPS_URL}\n🕒 Ish vaqti: Har kuni 10:00 – 20:00\n🚕 Yetkazib berish: Toshkent bo‘ylab Yandex Delivery\n📞 Tel: ${STORE_PHONES_DISPLAY}`,
+        `📍 Самовывоз: Ташкент, Шайхантахурский р-н, рядом с Онкологической больницей.\n🗺 Google Maps: ${STORE_MAPS_URL}\n🕒 График: Ежедневно 10:00 – 20:00\n🚕 Доставка: Яндекс Доставка по Ташкенту\n📞 Тел: ${STORE_PHONES_DISPLAY}`,
+        `📍 Pickup Store: Tashkent, Shaykhantahur district, near Oncology Hospital.\n🗺 Google Maps: ${STORE_MAPS_URL}\n🕒 Hours: Daily 10:00 – 20:00\n🚕 Delivery: Yandex Delivery across Tashkent\n📞 Phone: ${STORE_PHONES_DISPLAY}`,
+      ),
+      matchedProductId: null,
+    };
+  }
+
+  // 4. Clothes Fitting & Size Chart (Таблица размеров / O'lchamlar jadvali)
+  const asksFittingOrChart =
+    /(?:таблиц|размер|подойд|сидит|маломер|большемер|рост\b|груд|тали|бедр|лекал|подбор|jadval|o'lcham|olcham|razmer|sig'ad|sigad|to'g'ri kel|togri kel|mos kel|bo'y|boy\b|katta|kichik|fit|fitting|size chart|size guide|measure|height|chest|waist|hips)/i.test(
+      q,
+    );
+  const asksPriceExplicitly =
+    /(?:сколько|стоит|цена|нарх|narx|qancha|how much|price|cost|bormi|есть ли)/i.test(q);
+
+  if (asksFittingOrChart && (!asksPriceExplicitly || /(?:таблиц|jadval|chart|guide|сидит|подойд|fit|bo'y|рост|sm|cm|см)/i.test(q))) {
+    return {
+      answer: pick(
+        '📏 O‘lchamlar jadvali (Marvarid Girls, 8–16 yosh):\n' +
+          '• 8–9y: bo‘yi 128–134 sm | ko‘krak 66–69 | bel 58–60 | bo‘ksa 70–73 sm\n' +
+          '• 10–11y: bo‘yi 140–146 sm | ko‘krak 72–75 | bel 62–64 | bo‘ksa 76–79 sm\n' +
+          '• 12–13y: bo‘yi 152–158 sm | ko‘krak 78–82 | bel 65–68 | bo‘ksa 82–86 sm\n' +
+          '• 14–16y: bo‘yi 164–170 sm | ko‘krak 84–88 | bel 68–72 | bo‘ksa 88–92 sm\n\n' +
+          '💡 Maslahat: Agar bo‘y ikki o‘lcham orasida bo‘lsa (ayniqsa xudi va kurtkalar uchun), kattaroq o‘lchamni tanlang. 14 kun ichida o‘lchamni almashtirish bepul!',
+        '📏 Таблица размеров (Marvarid Girls, 8–16 лет):\n' +
+          '• 8–9y: рост 128–134 см | грудь 66–69 | талия 58–60 | бёдра 70–73 см\n' +
+          '• 10–11y: рост 140–146 см | грудь 72–75 | талия 62–64 | бёдра 76–79 см\n' +
+          '• 12–13y: рост 152–158 см | грудь 78–82 | талия 65–68 | бёдра 82–86 см\n' +
+          '• 14–16y: рост 164–170 см | грудь 84–88 | талия 68–72 | бёдра 88–92 см\n\n' +
+          '💡 Совет: если рост на границе двух размеров (особенно для худи и верхней одежды), лучше взять размер побольше. Обмен размера в течение 14 дней!',
+        '📏 Size Guide (Marvarid Girls, ages 8–16):\n' +
+          '• 8–9y: Height 128–134 cm | Chest 66–69 | Waist 58–60 | Hips 70–73 cm\n' +
+          '• 10–11y: Height 140–146 cm | Chest 72–75 | Waist 62–64 | Hips 76–79 cm\n' +
+          '• 12–13y: Height 152–158 cm | Chest 78–82 | Waist 65–68 | Hips 82–86 cm\n' +
+          '• 14–16y: Height 164–170 cm | Chest 84–88 | Waist 68–72 | Hips 88–92 cm\n\n' +
+          '💡 Tip: If height sits between two sizes (especially for hoodies/outerwear), size up. 14-day size exchange available!',
+      ),
+      matchedProductId: null,
+    };
+  }
+
+  // 5. Payment methods
+  if (/(?:payme|click|uzum|оплат|карт|налич|to'lov|tolov|karta|payment|pay\b|card)/i.test(q)) {
+    return {
+      answer: pick(
+        '💳 To‘lov turlari: Payme, Click va Uzum.\nMini App yoki saytda buyurtma bergandan so‘ng darhol onlayn to‘lashingiz mumkin. To‘lanmagan buyurtmani «Profil» bo‘limida to‘lash yoki bekor qilish mumkin.',
+        '💳 Способы оплаты: Payme, Click и Uzum.\nОплата проходит онлайн сразу после оформления заказа в Mini App или на сайте. Неоплаченный заказ можно оплатить или отменить в разделе «Профиль».',
+        '💳 Payments: Payme, Click, and Uzum.\nYou can pay online right after placing your order in the Mini App or website, and manage or cancel unpaid orders in your Profile.',
+      ),
+      matchedProductId: null,
+    };
+  }
+
+  // 6. Returns, Exchange & Order Cancellation
+  if (/(?:возврат|обмен|помен|отмен|qaytar|almashtir|bekor|return|exchange|swap|cancel)/i.test(q)) {
+    return {
+      answer: pick(
+        `🔄 Almashtirish va bekor qilish:\n• Kiyilmagan va birkasi saqlangan mahsulotni 14 kun ichida boshqa o‘lchamga almashtirish mumkin.\n• To‘lanmagan buyurtmani «Profil» bo‘limida bir tugma bilan bekor qilishingiz mumkin.\n📞 Yordam: ${STORE_PHONES_DISPLAY}`,
+        `🔄 Обмен и отмена:\n• Вещи с бирками без следов носки можно обменять на другой размер в течение 14 дней.\n• Неоплаченный заказ можно отменить самостоятельно в разделе «Профиль».\n📞 Поддержка: ${STORE_PHONES_DISPLAY}`,
+        `🔄 Exchange & Cancellation:\n• Unworn items with tags can be exchanged within 14 days.\n• Unpaid orders can be cancelled anytime in your Profile.\n📞 Help: ${STORE_PHONES_DISPLAY}`,
+      ),
+      matchedProductId: null,
+    };
+  }
+
+  // 7. Focused product direct price/stock check (saves Gemini call on Mini App PDP)
+  if (params.focusedProduct && asksPriceExplicitly) {
+    const title = String(params.focusedProduct.title ?? 'Item');
+    const price = Number(params.focusedProduct.priceUzs ?? 0);
+    const sizesObj = isRecord(params.focusedProduct.ageSizes)
+      ? params.focusedProduct.ageSizes
+      : {};
+    const inStock = Object.entries(sizesObj)
+      .filter(([, qty]) => Number(qty) > 0)
+      .map(([sz, qty]) => `${sz} (${qty})`)
+      .join(', ');
+    const priceStr = `${price.toLocaleString('en-US').replace(/,/g, ' ')} UZS`;
+    return {
+      answer: pick(
+        `👗 ${title}\n💰 Narxi: ${priceStr}\n📏 Mavjud o‘lchamlar: ${inStock || 'Hozircha tugagan'}`,
+        `👗 ${title}\n💰 Цена: ${priceStr}\n📏 В наличии: ${inStock || 'Нет в наличии'}`,
+        `👗 ${title}\n💰 Price: ${priceStr}\n📏 In stock: ${inStock || 'Out of stock'}`,
+      ),
+      matchedProductId:
+        typeof params.focusedProduct.id === 'string' ? params.focusedProduct.id : null,
+    };
+  }
+
+  // 8. Zero-token short-circuit when catalog has 0 published items (avoids burning AI tokens!)
+  if (params.catalog.length === 0) {
+    return {
+      answer: pick(
+        `Assalomu alaykum! 🌸 Hozircha sayt/Mini App katalogi yangilanmoqda. Yangi liboslarni ko‘rish va buyurtma berish uchun:\n📣 Telegram: ${STORE_TELEGRAM_CHANNEL}\n📸 Instagram: @marvarid_girls\n📞 Tel: ${STORE_PHONES_DISPLAY}`,
+        `Assalomu alaykum! 🌸 Сейчас каталог на сайте обновляется. Новинки и наличие уточняйте у нас:\n📣 Telegram: ${STORE_TELEGRAM_CHANNEL}\n📸 Instagram: @marvarid_girls\n📞 Тел: ${STORE_PHONES_DISPLAY}`,
+        `Assalomu alaykum! 🌸 Our online catalog is currently being updated. Check new arrivals & availability here:\n📣 Telegram: ${STORE_TELEGRAM_CHANNEL}\n📸 Instagram: @marvarid_girls\n📞 Phone: ${STORE_PHONES_DISPLAY}`,
+      ),
+      matchedProductId: null,
+    };
+  }
+
+  return null;
+}
 
 async function askGeminiAssistant(params: {
   question: string;
   lang?: string;
-  catalog: Array<{
-    id: string;
-    title: string;
-    category: string;
-    priceUzs: number;
-    ageSizes: Record<string, number>;
-  }>;
+  catalog: CompactCatalogItem[];
   focusedProduct?: Record<string, unknown> | null;
   history?: Array<{ role: string; text: string }>;
   imageBuffer?: Buffer;
@@ -1267,53 +1451,56 @@ async function askGeminiAssistant(params: {
     throw new Error('GEMINI_API_KEY is not configured');
   }
 
-  const catalogLines = params.catalog.slice(0, 50).map((item) => {
+  // Compact catalog representation (caps prompt token consumption)
+  const catalogLines = params.catalog.slice(0, 25).map((item) => {
     const sizes = Object.entries(item.ageSizes ?? {})
+      .filter(([, v]) => Number(v) > 0)
       .map(([k, v]) => `${k}:${v}`)
-      .join(', ');
-    return `- [id=${item.id}] ${item.title} (${item.category}) | ${Number(
+      .join(',');
+    return `[${item.id}] ${item.title}|${item.category}|${Number(
       item.priceUzs,
-    ).toLocaleString('en-US')} UZS | Stock: ${sizes || 'check site'}`;
+    )}|${sizes || '0'}`;
   });
 
   const focusedNote = params.focusedProduct
-    ? `\nCurrently viewed product: ${JSON.stringify(params.focusedProduct)}`
+    ? `\nFocused: ${JSON.stringify({
+        id: params.focusedProduct.id,
+        title: params.focusedProduct.title,
+        priceUzs: params.focusedProduct.priceUzs,
+        ageSizes: params.focusedProduct.ageSizes,
+        fabric: params.focusedProduct.fabric,
+        care: params.focusedProduct.care,
+      })}`
     : '';
 
   const historyText = Array.isArray(params.history)
     ? params.history
-        .slice(-6)
+        .slice(-4)
         .map(
           (h) =>
-            `${h.role === 'user' ? 'Customer' : 'Assistant'}: ${String(h.text ?? '').slice(0, 400)}`,
+            `${h.role === 'user' ? 'U' : 'A'}: ${String(h.text ?? '').slice(0, 220)}`,
         )
         .join('\n')
     : '';
 
   const langHint =
     params.lang === 'uz'
-      ? 'Respond in Uzbek (Latin script) unless the customer wrote in Russian or English.'
+      ? 'Reply in Uzbek (Latin) unless asked in RU/EN.'
       : params.lang === 'en'
-      ? 'Respond in English unless the customer wrote in Russian or Uzbek.'
-      : 'Respond in the same language as the customer (Russian, Uzbek Latin, or English). Default to Russian if unclear.';
+      ? 'Reply in English unless asked in RU/UZ.'
+      : 'Reply in RU/UZ/EN matching customer (default RU).';
 
   const jsonInstruction = params.expectJsonMatch
-    ? `\nReturn STRICT valid JSON only (no markdown fences) with keys:
-{"answer": "<friendly helpful reply in plain text, max 500 chars>", "matchedProductId": "<exact product id from [id=...] if customer asked about or sent a photo matching a catalog item, otherwise null>"}`
+    ? `\nReturn STRICT JSON only: {"answer":"<plain text <=350 chars>","matchedProductId":"<id or null>"}`
     : '';
 
-  const systemInstruction = `You are the Marvarid Girls store assistant in Tashkent, Uzbekistan.
-${langHint}
-Be concise, warm, and accurate. Never invent stock numbers or prices not listed in the live catalog.
-If the customer sent a photo, compare it visually with the live catalog titles/categories and tell them the closest matching item(s), price in UZS, and available age sizes; if no exact match exists, state that honestly and invite them to browse the full Mini App catalog.
-
+  const systemInstruction = `Marvarid Girls assistant. ${langHint} Only cite prices/stock from Catalog below.
 ${STORE_KNOWLEDGE_PROMPT}
-
-Live published catalog:
-${catalogLines.join('\n') || 'No published items currently.'}${focusedNote}${jsonInstruction}`;
+Catalog:
+${catalogLines.join('\n')}${focusedNote}${jsonInstruction}`;
 
   const textPrompt = historyText
-    ? `${historyText}\nCustomer: ${params.question}`
+    ? `${historyText}\nU: ${params.question}`
     : params.question;
 
   const contents: unknown =
@@ -1339,6 +1526,7 @@ ${catalogLines.join('\n') || 'No published items currently.'}${focusedNote}${jso
     contents: contents as string,
     config: {
       systemInstruction,
+      maxOutputTokens: 260,
       ...(params.expectJsonMatch ? { responseMimeType: 'application/json' } : {}),
     },
   });
@@ -1406,9 +1594,6 @@ function isTelegramOwner(userId: number): boolean {
   if (expiresAt) authorizedOwnerSessions.delete(userId);
   return false;
 }
-
-const STORE_MAPS_URL =
-  'https://www.google.com/maps?q=41.347091,69.199376&ll=41.347091,69.199376&z=16';
 
 function resolveCustomerLang(userId: number, _tgLangCode?: string): BotLang {
   return tgCustomerLangs.get(userId) ?? 'uz';
@@ -1482,7 +1667,10 @@ const BOT_TEXT = {
       '• <b>Самовывоз:</b> Шайхантахурский район, рядом с Онкологической больницей\n' +
       '• <b>График:</b> Ежедневно 10:00 – 20:00\n' +
       '• <b>Доставка:</b> Яндекс Доставка по Ташкенту\n' +
-      '• <b>Оплата:</b> Payme, Click, Uzum',
+      '• <b>Оплата:</b> Payme, Click, Uzum\n\n' +
+      `📞 <b>Телефоны:</b> ${STORE_PHONES_DISPLAY}\n` +
+      `📣 <b>Telegram:</b> ${STORE_TELEGRAM_CHANNEL}\n` +
+      '📸 <b>Instagram:</b> @marvarid_girls',
     openMapsBtn: '🗺 Открыть в Google Maps',
     rateLimited:
       '⏳ Слишком много сообщений подряд. Пожалуйста, подождите пару минут или откройте каталог напрямую.',
@@ -1528,7 +1716,10 @@ const BOT_TEXT = {
       '• <b>Olib ketish:</b> Shayxontohur tumani, Onkologiya shifoxonasi yonida\n' +
       '• <b>Ish vaqti:</b> Har kuni 10:00 – 20:00\n' +
       '• <b>Yetkazib berish:</b> Toshkent bo‘ylab Yandex Delivery\n' +
-      '• <b>To‘lov:</b> Payme, Click, Uzum',
+      '• <b>To‘lov:</b> Payme, Click, Uzum\n\n' +
+      `📞 <b>Telefonlar:</b> ${STORE_PHONES_DISPLAY}\n` +
+      `📣 <b>Telegram:</b> ${STORE_TELEGRAM_CHANNEL}\n` +
+      '📸 <b>Instagram:</b> @marvarid_girls',
     openMapsBtn: '🗺 Google Mapsda ochish',
     rateLimited:
       '⏳ Juda ko‘p xabar yuborildi. Iltimos, biroz kuting yoki katalogni oching.',
@@ -1574,7 +1765,10 @@ const BOT_TEXT = {
       '• <b>Pickup:</b> Shaykhantahur district, near Oncology Hospital\n' +
       '• <b>Hours:</b> Daily 10:00 – 20:00\n' +
       '• <b>Delivery:</b> Yandex Delivery across Tashkent\n' +
-      '• <b>Payments:</b> Payme, Click, Uzum',
+      '• <b>Payments:</b> Payme, Click, Uzum\n\n' +
+      `📞 <b>Phones:</b> ${STORE_PHONES_DISPLAY}\n` +
+      `📣 <b>Telegram:</b> ${STORE_TELEGRAM_CHANNEL}\n` +
+      '📸 <b>Instagram:</b> @marvarid_girls',
     openMapsBtn: '🗺 Open in Google Maps',
     rateLimited:
       '⏳ Too many messages in a row. Please wait a couple of minutes or open the catalog directly.',
@@ -1999,6 +2193,22 @@ async function handleTelegramCustomerMessage(message: TgMessage): Promise<void> 
   const focusedProduct = focusedId
     ? catalog.find((p) => p.id === focusedId) ?? null
     : null;
+
+  // 0-token deterministic check (location, TG/IG/phones, fitting/size chart, payments, returns, empty catalog)
+  const deterministic = matchDeterministicFaq({
+    question: text,
+    lang,
+    catalog,
+    focusedProduct: focusedProduct as Record<string, unknown> | null,
+  });
+  if (deterministic) {
+    await sendTelegramMessage(
+      chatId,
+      escapeHtml(deterministic.answer),
+      buildMiniAppReplyMarkup(deterministic.matchedProductId ?? focusedId, lang),
+    );
+    return;
+  }
 
   if (aiClient) {
     try {
@@ -2949,20 +3159,13 @@ app.get('/health', (_req: Request, res: Response) => {
 // STOREFRONT & ADMIN API ROUTES
 // =============================================================================
 
-/** Public catalog: returns all published products from Supabase. */
+/** Public catalog: returns all published products from Supabase (cached + SWR headers). */
 app.get(
   '/api/products',
   asyncHandler(async (_req, res) => {
-    const { data, error } = await supabase
-      .from('products')
-      .select('id,title,price_uzs,age_sizes,category,images,status,created_at')
-      .eq('status', 'published')
-      .order('created_at', { ascending: false });
-
-    if (error) {
-      throw new Error(`Supabase products query failed: ${error.message}`);
-    }
-    res.status(200).json({ ok: true, products: data ?? [] });
+    const products = await getPublishedCatalogSnapshot();
+    res.setHeader('Cache-Control', 'public, max-age=30, stale-while-revalidate=120');
+    res.status(200).json({ ok: true, products });
   }),
 );
 
@@ -3355,13 +3558,6 @@ app.post(
       res.status(400).json({ ok: false, error: 'Question is required' });
       return;
     }
-    if (!aiClient) {
-      res.status(503).json({
-        ok: false,
-        error: 'GEMINI_API_KEY is not configured on the backend server.',
-      });
-      return;
-    }
 
     const snapshot = await getPublishedCatalogSnapshot();
     const liveCatalog = snapshot.map((p) => ({
@@ -3384,10 +3580,32 @@ app.post(
         }))
       : [];
 
+    const effectiveCatalog = liveCatalog.length > 0 ? liveCatalog : fallbackCatalog;
+
+    // 0-token deterministic match before invoking Gemini
+    const deterministic = matchDeterministicFaq({
+      question,
+      lang,
+      catalog: effectiveCatalog,
+      focusedProduct,
+    });
+    if (deterministic) {
+      res.status(200).json({ ok: true, answer: deterministic.answer });
+      return;
+    }
+
+    if (!aiClient) {
+      res.status(503).json({
+        ok: false,
+        error: 'GEMINI_API_KEY is not configured on the backend server.',
+      });
+      return;
+    }
+
     const result = await askGeminiAssistant({
       question,
       lang,
-      catalog: liveCatalog.length > 0 ? liveCatalog : fallbackCatalog,
+      catalog: effectiveCatalog,
       focusedProduct,
       history,
       expectJsonMatch: false,

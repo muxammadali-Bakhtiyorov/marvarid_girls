@@ -262,6 +262,7 @@ interface TgUser {
   id: number;
   is_bot: boolean;
   first_name?: string;
+  language_code?: string;
 }
 interface TgChat {
   id: number;

@@ -278,9 +278,16 @@ interface TgMessage {
   photo?: TgPhotoSize[];
   media_group_id?: string;
 }
+interface TgCallbackQuery {
+  id: string;
+  from: TgUser;
+  message?: TgMessage;
+  data?: string;
+}
 interface TgUpdate {
   update_id: number;
   message?: TgMessage;
+  callback_query?: TgCallbackQuery;
 }
 interface TgApiResponse<T> {
   ok: boolean;
@@ -392,6 +399,42 @@ async function sendTelegramMessage(
     });
   } catch (err) {
     console.error('[telegram] sendMessage failed:', err);
+  }
+}
+
+/** Sends a photo with HTML caption and falls back to text message if image fetch fails. */
+async function sendTelegramPhoto(
+  chatId: number,
+  photoUrl: string,
+  captionHtml: string,
+  replyMarkup?: Record<string, unknown>,
+): Promise<void> {
+  try {
+    await tgCall('sendPhoto', {
+      chat_id: chatId,
+      photo: photoUrl,
+      caption: captionHtml,
+      parse_mode: 'HTML',
+      ...(replyMarkup ? { reply_markup: replyMarkup } : {}),
+    });
+  } catch (err) {
+    console.warn('[telegram] sendPhoto failed, falling back to sendMessage:', err);
+    await sendTelegramMessage(chatId, captionHtml, replyMarkup);
+  }
+}
+
+/** Acknowledges an inline keyboard callback so Telegram clears the loading spinner. */
+async function answerCallbackQuery(
+  callbackQueryId: string,
+  text?: string,
+): Promise<void> {
+  try {
+    await tgCall('answerCallbackQuery', {
+      callback_query_id: callbackQueryId,
+      ...(text ? { text } : {}),
+    });
+  } catch (err) {
+    console.warn('[telegram] answerCallbackQuery failed:', err);
   }
 }
 
@@ -1331,29 +1374,482 @@ function checkTelegramCustomerLimit(userId: number): boolean {
   return entry.count <= maxMsgs;
 }
 
-function buildMiniAppReplyMarkup(productId?: string | null): Record<string, unknown> | undefined {
+type BotLang = 'ru' | 'uz' | 'en';
+
+const tgCustomerLangs = new Map<number, BotLang>();
+const tgAiFocusedProduct = new Map<number, string>();
+
+const STORE_MAPS_URL =
+  'https://www.google.com/maps?q=41.347091,69.199376&ll=41.347091,69.199376&z=16';
+
+function resolveCustomerLang(userId: number, tgLangCode?: string): BotLang {
+  const saved = tgCustomerLangs.get(userId);
+  if (saved) return saved;
+  const code = (tgLangCode ?? '').toLowerCase();
+  if (code.startsWith('uz')) return 'uz';
+  if (code.startsWith('en')) return 'en';
+  return 'ru';
+}
+
+function setCustomerLang(userId: number, lang: BotLang): void {
+  if (tgCustomerLangs.size > 10_000) tgCustomerLangs.clear();
+  tgCustomerLangs.set(userId, lang);
+}
+
+function buildMiniAppUrl(productId?: string | null, lang: BotLang = 'ru'): string | null {
   if (!config.miniAppUrl || !config.miniAppUrl.startsWith('https://')) {
-    return undefined;
+    return null;
   }
-  const url = productId
-    ? `${config.miniAppUrl}?product=${encodeURIComponent(productId)}`
-    : config.miniAppUrl;
+  const params = new URLSearchParams();
+  params.set('lang', lang);
+  if (productId) {
+    params.set('product', productId);
+  }
+  const sep = config.miniAppUrl.includes('?') ? '&' : '?';
+  return `${config.miniAppUrl}${sep}${params.toString()}`;
+}
+
+const BOT_TEXT = {
+  ru: {
+    btnMiniApp: '🛍 Открыть Mini App',
+    btnMiniAppItem: '🛍 Открыть в Mini App',
+    btnCatalog: '👗 Каталог',
+    btnAi: '🤖 AI Консультант',
+    btnLocation: '📍 Адрес и Доставка',
+    btnLang: '🌐 Язык / Til',
+    welcome:
+      '👋 <b>Добро пожаловать в Marvarid Girls!</b>\n\n' +
+      'Стильная одежда для девочек 8–16 лет в Ташкенте.\n\n' +
+      '• <b>Mini App</b> — полный магазин с фото, размерами и оплатой (Payme / Click / Uzum)\n' +
+      '• <b>Каталог</b> — быстрый просмотр моделей и цен прямо здесь в боте\n' +
+      '• <b>AI Консультант</b> — спросите цену, наличие размера или отправьте фото вещи',
+    quickMenuTitle: '👇 <b>Выберите раздел или язык:</b>',
+    langSaved: '✅ Язык переключён на <b>Русский</b>.',
+    chooseLang: '🌐 <b>Выберите язык общения / Tilni tanlang / Choose language:</b>',
+    catalogHeader: '👗 <b>Каталог Marvarid Girls</b>\nВыберите категорию:',
+    allCategoryBtn: '✨ Все модели',
+    emptyCatalog: 'Пока нет опубликованных моделей. Загляните чуть позже!',
+    categoryHeader: (cat: string) => `👗 <b>Категория: ${escapeHtml(cat)}</b>\nНажмите на модель, чтобы посмотреть фото и размеры:`,
+    backToCatalog: '⬅️ Назад к категориям',
+    askAiAboutItem: '🤖 Спросить AI об этой модели',
+    aiIntro:
+      '🤖 <b>AI Консультант Marvarid Girls на связи!</b>\n\n' +
+      'Напишите любой вопрос (например: <i>«Сколько стоит розовое худи на 12 лет?»</i>, <i>«Как оплатить заказ?»</i>) или <b>отправьте фото</b> одежды — я сразу найду модель в каталоге и подскажу цену и размеры.',
+    aiItemIntro: (title: string) =>
+      `🤖 <b>AI Консультант по модели «${escapeHtml(title)}»</b>\n\nНапишите вопрос о размере, ткани, наличии или доставке — я помогу!`,
+    locationText:
+      '📍 <b>Магазин Marvarid Girls (Ташкент)</b>\n\n' +
+      '• <b>Самовывоз:</b> Шайхантахурский район, рядом с Онкологической больницей\n' +
+      '• <b>График:</b> Ежедневно 10:00 – 20:00\n' +
+      '• <b>Доставка:</b> Яндекс Доставка по Ташкенту\n' +
+      '• <b>Оплата:</b> Payme, Click, Uzum',
+    openMapsBtn: '🗺 Открыть в Google Maps',
+    rateLimited:
+      '⏳ Слишком много сообщений подряд. Пожалуйста, подождите пару минут или откройте каталог напрямую.',
+    inStockSizes: 'Размеры',
+    outOfStock: 'Нет в наличии',
+    fallbackInfo:
+      '🛍 Все актуальные цены, фото и размеры доступны в каталоге по кнопкам ниже.\n📍 Самовывоз: Шайхантахурский р-н, возле Онкологической больницы.',
+  },
+  uz: {
+    btnMiniApp: '🛍 Mini Appni ochish',
+    btnMiniAppItem: '🛍 Mini Appda ochish',
+    btnCatalog: '👗 Katalog',
+    btnAi: '🤖 AI Maslahatchi',
+    btnLocation: '📍 Manzil va Yetkazish',
+    btnLang: '🌐 Til / Язык',
+    welcome:
+      '👋 <b>Marvarid Girls do‘koniga xush kelibsiz!</b>\n\n' +
+      'Toshkentda 8–16 yoshli qizlar uchun zamonaviy liboslar.\n\n' +
+      '• <b>Mini App</b> — barcha modellar, o‘lchamlar va to‘lov (Payme / Click / Uzum)\n' +
+      '• <b>Katalog</b> — botning o‘zida narx va modellarni ko‘rish\n' +
+      '• <b>AI Maslahatchi</b> — narx, o‘lcham so‘rang yoki kiyim rasmini yuboring',
+    quickMenuTitle: '👇 <b>Bo‘lim yoki tilni tanlang:</b>',
+    langSaved: '✅ Til <b>O‘zbekcha</b>ga o‘zgartirildi.',
+    chooseLang: '🌐 <b>Tilni tanlang / Выберите язык / Choose language:</b>',
+    catalogHeader: '👗 <b>Marvarid Girls katalogi</b>\nKategoriyani tanlang:',
+    allCategoryBtn: '✨ Barcha modellar',
+    emptyCatalog: 'Hozircha modellar yo‘q. Keyinroq qayta tekshiring!',
+    categoryHeader: (cat: string) => `👗 <b>Kategoriya: ${escapeHtml(cat)}</b>\nRasm va o‘lchamlarni ko‘rish uchun modelni tanlang:`,
+    backToCatalog: '⬅️ Kategoriyalarga qaytish',
+    askAiAboutItem: '🤖 AI dan shu model haqida so‘rash',
+    aiIntro:
+      '🤖 <b>Marvarid Girls AI Maslahatchisi aloqada!</b>\n\n' +
+      'Istalgan savolingizni yozing (masalan: <i>«12 yoshga pushti xudi qancha?»</i>) yoki kiyim <b>rasmini yuboring</b> — katalogdan topib, narxi va o‘lchamlarini aytaman.',
+    aiItemIntro: (title: string) =>
+      `🤖 <b>«${escapeHtml(title)}» modeli bo‘yicha AI Maslahatchi</b>\n\nO‘lcham, mato yoki yetkazib berish haqida savolingizni yozing!`,
+    locationText:
+      '📍 <b>Marvarid Girls do‘koni (Toshkent)</b>\n\n' +
+      '• <b>Olib ketish:</b> Shayxontohur tumani, Onkologiya shifoxonasi yonida\n' +
+      '• <b>Ish vaqti:</b> Har kuni 10:00 – 20:00\n' +
+      '• <b>Yetkazib berish:</b> Toshkent bo‘ylab Yandex Delivery\n' +
+      '• <b>To‘lov:</b> Payme, Click, Uzum',
+    openMapsBtn: '🗺 Google Mapsda ochish',
+    rateLimited:
+      '⏳ Juda ko‘p xabar yuborildi. Iltimos, biroz kuting yoki katalogni oching.',
+    inStockSizes: 'O‘lchamlar',
+    outOfStock: 'Qolmagan',
+    fallbackInfo:
+      '🛍 Barcha narxlar, rasmlar va o‘lchamlar quyidagi tugmalarda.\n📍 Manzil: Shayxontohur tumani, Onkologiya shifoxonasi yonida.',
+  },
+  en: {
+    btnMiniApp: '🛍 Open Mini App',
+    btnMiniAppItem: '🛍 Open in Mini App',
+    btnCatalog: '👗 Catalog',
+    btnAi: '🤖 Contact AI Agent',
+    btnLocation: '📍 Location & Delivery',
+    btnLang: '🌐 Language',
+    welcome:
+      '👋 <b>Welcome to Marvarid Girls!</b>\n\n' +
+      'Girls’ apparel for ages 8–16 in Tashkent.\n\n' +
+      '• <b>Mini App</b> — full storefront with photos, size guide & checkout (Payme / Click / Uzum)\n' +
+      '• <b>Catalog</b> — browse categories & prices right inside this chat\n' +
+      '• <b>AI Agent</b> — ask about sizing, stock, or send a photo to find a matching outfit',
+    quickMenuTitle: '👇 <b>Choose an option or language:</b>',
+    langSaved: '✅ Language switched to <b>English</b>.',
+    chooseLang: '🌐 <b>Choose your language / Выберите язык / Tilni tanlang:</b>',
+    catalogHeader: '👗 <b>Marvarid Girls Catalog</b>\nChoose a category:',
+    allCategoryBtn: '✨ All Items',
+    emptyCatalog: 'No published items yet. Please check back soon!',
+    categoryHeader: (cat: string) => `👗 <b>Category: ${escapeHtml(cat)}</b>\nTap an item to view photos and sizes:`,
+    backToCatalog: '⬅️ Back to Categories',
+    askAiAboutItem: '🤖 Ask AI Agent about this item',
+    aiIntro:
+      '🤖 <b>Marvarid Girls AI Agent is ready!</b>\n\n' +
+      'Type any question (e.g. <i>"How much is a hoodie for 12y?"</i>, <i>"Order or payment help"</i>) or <b>send a photo</b> of an outfit — I will check our live inventory and reply right away.',
+    aiItemIntro: (title: string) =>
+      `🤖 <b>AI Agent — ${escapeHtml(title)}</b>\n\nAsk anything about sizing, fabric, stock, or delivery for this item!`,
+    locationText:
+      '📍 <b>Marvarid Girls Store (Tashkent)</b>\n\n' +
+      '• <b>Pickup:</b> Shaykhantahur district, near Oncology Hospital\n' +
+      '• <b>Hours:</b> Daily 10:00 – 20:00\n' +
+      '• <b>Delivery:</b> Yandex Delivery across Tashkent\n' +
+      '• <b>Payments:</b> Payme, Click, Uzum',
+    openMapsBtn: '🗺 Open in Google Maps',
+    rateLimited:
+      '⏳ Too many messages in a row. Please wait a couple of minutes or open the catalog directly.',
+    inStockSizes: 'Sizes',
+    outOfStock: 'Out of stock',
+    fallbackInfo:
+      '🛍 All current prices, photos, and sizes are available in our catalog below.\n📍 Pickup: Shaykhantahur district, near Oncology Hospital.',
+  },
+} as const;
+
+function buildCustomerReplyKeyboard(lang: BotLang): Record<string, unknown> {
+  const t = BOT_TEXT[lang];
+  const miniAppUrl = buildMiniAppUrl(null, lang);
+  const keyboard: Array<Array<Record<string, unknown>>> = [];
+  if (miniAppUrl) {
+    keyboard.push([{ text: t.btnMiniApp, web_app: { url: miniAppUrl } }]);
+  }
+  keyboard.push([{ text: t.btnCatalog }, { text: t.btnAi }]);
+  keyboard.push([{ text: t.btnLocation }, { text: t.btnLang }]);
   return {
+    keyboard,
+    resize_keyboard: true,
+    is_persistent: true,
+  };
+}
+
+function buildQuickActionInlineKeyboard(
+  lang: BotLang,
+  productId?: string | null,
+): Record<string, unknown> {
+  const t = BOT_TEXT[lang];
+  const miniAppUrl = buildMiniAppUrl(productId, lang);
+  const rows: Array<Array<Record<string, unknown>>> = [];
+  if (miniAppUrl) {
+    rows.push([
+      {
+        text: productId ? t.btnMiniAppItem : t.btnMiniApp,
+        web_app: { url: miniAppUrl },
+      },
+    ]);
+  }
+  rows.push([
+    { text: t.btnCatalog, callback_data: 'menu:catalog' },
+    { text: t.btnAi, callback_data: 'menu:ai' },
+  ]);
+  rows.push([{ text: t.btnLocation, callback_data: 'menu:location' }]);
+  rows.push([
+    { text: lang === 'ru' ? '🇷🇺 Русский ✓' : '🇷🇺 Русский', callback_data: 'lang:ru' },
+    { text: lang === 'uz' ? "🇺🇿 O'zbek ✓" : "🇺🇿 O'zbek", callback_data: 'lang:uz' },
+    { text: lang === 'en' ? '🇬🇧 English ✓' : '🇬🇧 English', callback_data: 'lang:en' },
+  ]);
+  return { inline_keyboard: rows };
+}
+
+function buildMiniAppReplyMarkup(
+  productId?: string | null,
+  lang: BotLang = 'ru',
+): Record<string, unknown> {
+  const t = BOT_TEXT[lang];
+  const url = buildMiniAppUrl(productId, lang);
+  const rows: Array<Array<Record<string, unknown>>> = [];
+  if (url) {
+    rows.push([
+      {
+        text: productId ? t.btnMiniAppItem : t.btnMiniApp,
+        web_app: { url },
+      },
+    ]);
+  }
+  rows.push([
+    { text: t.btnCatalog, callback_data: 'menu:catalog' },
+    { text: t.btnAi, callback_data: 'menu:ai' },
+  ]);
+  return { inline_keyboard: rows };
+}
+
+async function sendCustomerWelcome(
+  chatId: number,
+  lang: BotLang,
+  deepLinkProductId?: string | null,
+): Promise<void> {
+  const t = BOT_TEXT[lang];
+  await sendTelegramMessage(
+    chatId,
+    t.welcome,
+    buildCustomerReplyKeyboard(lang),
+  );
+  await sendTelegramMessage(
+    chatId,
+    t.quickMenuTitle,
+    buildQuickActionInlineKeyboard(lang, deepLinkProductId),
+  );
+}
+
+async function sendCustomerLanguagePicker(chatId: number, lang: BotLang): Promise<void> {
+  const t = BOT_TEXT[lang];
+  await sendTelegramMessage(chatId, t.chooseLang, {
     inline_keyboard: [
       [
-        {
-          text: productId ? '🛍 Открыть модель в магазине' : '🛍 Открыть магазин Marvarid Girls',
-          web_app: { url },
-        },
+        { text: lang === 'ru' ? '🇷🇺 Русский ✓' : '🇷🇺 Русский', callback_data: 'lang:ru' },
+        { text: lang === 'uz' ? "🇺🇿 O'zbekcha ✓" : "🇺🇿 O'zbekcha", callback_data: 'lang:uz' },
+        { text: lang === 'en' ? '🇬🇧 English ✓' : '🇬🇧 English', callback_data: 'lang:en' },
       ],
     ],
-  };
+  });
+}
+
+async function sendCustomerCatalogCategories(chatId: number, lang: BotLang): Promise<void> {
+  const t = BOT_TEXT[lang];
+  const snapshot = await getPublishedCatalogSnapshot();
+  if (snapshot.length === 0) {
+    await sendTelegramMessage(chatId, t.emptyCatalog, buildMiniAppReplyMarkup(null, lang));
+    return;
+  }
+
+  const counts = new Map<string, number>();
+  for (const p of snapshot) {
+    const cat = (p.category || 'Other').trim();
+    counts.set(cat, (counts.get(cat) ?? 0) + 1);
+  }
+
+  const catEntries = [...counts.entries()];
+  const rows: Array<Array<Record<string, unknown>>> = [];
+  for (let i = 0; i < catEntries.length; i += 2) {
+    const pair = catEntries.slice(i, i + 2).map(([cat, count]) => ({
+      text: `${cat} (${count})`,
+      callback_data: `cat:${cat.slice(0, 50)}`,
+    }));
+    rows.push(pair);
+  }
+  rows.push([{ text: `${t.allCategoryBtn} (${snapshot.length})`, callback_data: 'cat:__all__' }]);
+
+  const miniUrl = buildMiniAppUrl(null, lang);
+  if (miniUrl) {
+    rows.push([{ text: t.btnMiniApp, web_app: { url: miniUrl } }]);
+  }
+  rows.push([{ text: t.btnAi, callback_data: 'menu:ai' }]);
+
+  await sendTelegramMessage(chatId, t.catalogHeader, { inline_keyboard: rows });
+}
+
+async function sendCustomerCategoryProducts(
+  chatId: number,
+  lang: BotLang,
+  category: string,
+): Promise<void> {
+  const t = BOT_TEXT[lang];
+  const snapshot = await getPublishedCatalogSnapshot();
+  const filtered =
+    category === '__all__'
+      ? snapshot
+      : snapshot.filter((p) => p.category.toLowerCase() === category.toLowerCase());
+
+  if (filtered.length === 0) {
+    await sendCustomerCatalogCategories(chatId, lang);
+    return;
+  }
+
+  const displayCategory = category === '__all__' ? t.allCategoryBtn : category;
+  const rows: Array<Array<Record<string, unknown>>> = filtered.slice(0, 10).map((p) => [
+    {
+      text: `👗 ${p.title.slice(0, 32)} — ${formatUzsTg(Number(p.price_uzs))}`,
+      callback_data: `prod:${p.id}`,
+    },
+  ]);
+
+  const miniUrl = buildMiniAppUrl(null, lang);
+  if (miniUrl) {
+    rows.push([{ text: t.btnMiniApp, web_app: { url: miniUrl } }]);
+  }
+  rows.push([
+    { text: t.backToCatalog, callback_data: 'menu:catalog' },
+    { text: t.btnAi, callback_data: 'menu:ai' },
+  ]);
+
+  await sendTelegramMessage(chatId, t.categoryHeader(displayCategory), {
+    inline_keyboard: rows,
+  });
+}
+
+async function sendCustomerProductCard(
+  chatId: number,
+  lang: BotLang,
+  productId: string,
+): Promise<void> {
+  const t = BOT_TEXT[lang];
+  const snapshot = await getPublishedCatalogSnapshot();
+  const product = snapshot.find((p) => p.id === productId);
+  if (!product) {
+    await sendCustomerCatalogCategories(chatId, lang);
+    return;
+  }
+
+  const sizes = Object.entries(product.age_sizes ?? {})
+    .filter(([, qty]) => Number(qty) > 0)
+    .map(([sz, qty]) => `${escapeHtml(sz)} (${qty})`)
+    .join(', ');
+
+  const caption =
+    `👗 <b>${escapeHtml(product.title)}</b>\n` +
+    `🗂 ${escapeHtml(product.category)}\n` +
+    `💰 <b>${formatUzsTg(Number(product.price_uzs))}</b>\n` +
+    `📏 ${t.inStockSizes}: ${sizes || t.outOfStock}`;
+
+  const rows: Array<Array<Record<string, unknown>>> = [
+    [{ text: t.askAiAboutItem, callback_data: `ai_prod:${product.id}` }],
+  ];
+  const miniUrl = buildMiniAppUrl(product.id, lang);
+  if (miniUrl) {
+    rows.push([{ text: t.btnMiniAppItem, web_app: { url: miniUrl } }]);
+  }
+  rows.push([{ text: t.backToCatalog, callback_data: 'menu:catalog' }]);
+
+  const replyMarkup = { inline_keyboard: rows };
+  const firstImage = Array.isArray(product.images) ? product.images[0] : undefined;
+  if (typeof firstImage === 'string' && firstImage.startsWith('https://')) {
+    await sendTelegramPhoto(chatId, firstImage, caption, replyMarkup);
+  } else {
+    await sendTelegramMessage(chatId, caption, replyMarkup);
+  }
+}
+
+async function sendCustomerAiPrompt(
+  chatId: number,
+  userId: number,
+  lang: BotLang,
+  productId?: string | null,
+): Promise<void> {
+  const t = BOT_TEXT[lang];
+  let promptHtml: string = t.aiIntro;
+
+  if (productId) {
+    const snapshot = await getPublishedCatalogSnapshot();
+    const product = snapshot.find((p) => p.id === productId);
+    if (product) {
+      tgAiFocusedProduct.set(userId, product.id);
+      promptHtml = t.aiItemIntro(product.title);
+    } else {
+      tgAiFocusedProduct.delete(userId);
+    }
+  } else {
+    tgAiFocusedProduct.delete(userId);
+  }
+
+  const rows: Array<Array<Record<string, unknown>>> = [
+    [{ text: t.btnCatalog, callback_data: 'menu:catalog' }],
+  ];
+  const miniUrl = buildMiniAppUrl(productId, lang);
+  if (miniUrl) {
+    rows.unshift([{ text: t.btnMiniApp, web_app: { url: miniUrl } }]);
+  }
+
+  await sendTelegramMessage(chatId, promptHtml, { inline_keyboard: rows });
+}
+
+async function sendCustomerLocation(chatId: number, lang: BotLang): Promise<void> {
+  const t = BOT_TEXT[lang];
+  const rows: Array<Array<Record<string, unknown>>> = [
+    [{ text: t.openMapsBtn, url: STORE_MAPS_URL }],
+  ];
+  const miniUrl = buildMiniAppUrl(null, lang);
+  if (miniUrl) {
+    rows.push([{ text: t.btnMiniApp, web_app: { url: miniUrl } }]);
+  }
+  rows.push([
+    { text: t.btnCatalog, callback_data: 'menu:catalog' },
+    { text: t.btnAi, callback_data: 'menu:ai' },
+  ]);
+  await sendTelegramMessage(chatId, t.locationText, { inline_keyboard: rows });
+}
+
+async function handleTelegramCustomerCallback(query: TgCallbackQuery): Promise<void> {
+  await answerCallbackQuery(query.id);
+  const chatId = query.message?.chat.id ?? query.from.id;
+  const userId = query.from.id;
+  const data = (query.data ?? '').trim();
+  const lang = resolveCustomerLang(userId, query.from.language_code);
+
+  if (data === 'lang:ru' || data === 'lang:uz' || data === 'lang:en') {
+    const nextLang = data.slice('lang:'.length) as BotLang;
+    setCustomerLang(userId, nextLang);
+    await sendTelegramMessage(
+      chatId,
+      BOT_TEXT[nextLang].langSaved,
+      buildCustomerReplyKeyboard(nextLang),
+    );
+    await sendCustomerWelcome(chatId, nextLang);
+    return;
+  }
+
+  if (data === 'menu:catalog') {
+    await sendCustomerCatalogCategories(chatId, lang);
+    return;
+  }
+  if (data === 'menu:ai') {
+    await sendCustomerAiPrompt(chatId, userId, lang, null);
+    return;
+  }
+  if (data === 'menu:location') {
+    await sendCustomerLocation(chatId, lang);
+    return;
+  }
+  if (data === 'menu:lang') {
+    await sendCustomerLanguagePicker(chatId, lang);
+    return;
+  }
+  if (data.startsWith('cat:')) {
+    await sendCustomerCategoryProducts(chatId, lang, data.slice('cat:'.length));
+    return;
+  }
+  if (data.startsWith('prod:')) {
+    await sendCustomerProductCard(chatId, lang, data.slice('prod:'.length));
+    return;
+  }
+  if (data.startsWith('ai_prod:')) {
+    await sendCustomerAiPrompt(chatId, userId, lang, data.slice('ai_prod:'.length));
+  }
 }
 
 async function handleTelegramCustomerMessage(message: TgMessage): Promise<void> {
   if (!message.from) return;
   const chatId = message.chat.id;
   const userId = message.from.id;
+  const lang = resolveCustomerLang(userId, message.from.language_code);
+  const t = BOT_TEXT[lang];
   const text = (message.text ?? message.caption ?? '').trim();
 
   if (text.startsWith('/start') || text.startsWith('/help')) {
@@ -1362,26 +1858,53 @@ async function handleTelegramCustomerMessage(message: TgMessage): Promise<void> 
       ? startArg.slice('product_'.length).trim()
       : null;
 
-    await sendTelegramMessage(
-      chatId,
-      [
-        '👋 <b>Добро пожаловать в Marvarid Girls!</b>',
-        '',
-        'Я помогу узнать цену, подобрать размер на рост 8–16 лет или найти модель по фото.',
-        '• Отправьте <b>фото</b> или напишите вопрос (например: <i>Сколько стоит худи на 12 лет?</i>)',
-        '• Либо откройте весь каталог в мини-приложении по кнопке ниже 👇',
-      ].join('\n'),
-      buildMiniAppReplyMarkup(deepLinkProductId),
-    );
+    await sendCustomerWelcome(chatId, lang, deepLinkProductId);
+    return;
+  }
+
+  // Handle persistent Reply Keyboard buttons & slash commands
+  if (
+    text === '/catalog' ||
+    text === BOT_TEXT.ru.btnCatalog ||
+    text === BOT_TEXT.uz.btnCatalog ||
+    text === BOT_TEXT.en.btnCatalog
+  ) {
+    await sendCustomerCatalogCategories(chatId, lang);
+    return;
+  }
+
+  if (
+    text === '/ai' ||
+    text === BOT_TEXT.ru.btnAi ||
+    text === BOT_TEXT.uz.btnAi ||
+    text === BOT_TEXT.en.btnAi
+  ) {
+    await sendCustomerAiPrompt(chatId, userId, lang, null);
+    return;
+  }
+
+  if (
+    text === '/location' ||
+    text === BOT_TEXT.ru.btnLocation ||
+    text === BOT_TEXT.uz.btnLocation ||
+    text === BOT_TEXT.en.btnLocation
+  ) {
+    await sendCustomerLocation(chatId, lang);
+    return;
+  }
+
+  if (
+    text === '/lang' ||
+    text === BOT_TEXT.ru.btnLang ||
+    text === BOT_TEXT.uz.btnLang ||
+    text === BOT_TEXT.en.btnLang
+  ) {
+    await sendCustomerLanguagePicker(chatId, lang);
     return;
   }
 
   if (!checkTelegramCustomerLimit(userId)) {
-    await sendTelegramMessage(
-      chatId,
-      '⏳ Слишком много сообщений подряд. Пожалуйста, подождите пару минут или откройте каталог напрямую.',
-      buildMiniAppReplyMarkup(),
-    );
+    await sendTelegramMessage(chatId, t.rateLimited, buildMiniAppReplyMarkup(null, lang));
     return;
   }
 
@@ -1408,14 +1931,20 @@ async function handleTelegramCustomerMessage(message: TgMessage): Promise<void> 
     ageSizes: p.age_sizes ?? {},
   }));
 
+  const focusedId = tgAiFocusedProduct.get(userId);
+  const focusedProduct = focusedId
+    ? catalog.find((p) => p.id === focusedId) ?? null
+    : null;
+
   if (aiClient) {
     try {
       const result = await askGeminiAssistant({
         question:
           text ||
           'Customer sent a photo of an outfit. Identify if it matches anything in our live catalog, share the price in UZS and available age sizes, or invite them to browse our catalog.',
-        lang: message.from.language_code === 'uz' ? 'uz' : 'ru',
+        lang,
         catalog,
+        focusedProduct,
         imageBuffer,
         imageMimeType: 'image/jpeg',
         expectJsonMatch: true,
@@ -1424,7 +1953,7 @@ async function handleTelegramCustomerMessage(message: TgMessage): Promise<void> 
       await sendTelegramMessage(
         chatId,
         escapeHtml(result.answer),
-        buildMiniAppReplyMarkup(result.matchedProductId),
+        buildMiniAppReplyMarkup(result.matchedProductId ?? focusedId, lang),
       );
       return;
     } catch (err) {
@@ -1448,26 +1977,35 @@ async function handleTelegramCustomerMessage(message: TgMessage): Promise<void> 
         .map(([sz, qty]) => `${sz} (${qty})`)
         .join(', ');
       return `• <b>${escapeHtml(m.title)}</b> — ${formatUzsTg(m.priceUzs)}${
-        sizes ? ` · Размеры: ${escapeHtml(sizes)}` : ''
+        sizes ? ` · ${t.inStockSizes}: ${escapeHtml(sizes)}` : ''
       }`;
     });
     await sendTelegramMessage(
       chatId,
       lines.join('\n'),
-      buildMiniAppReplyMarkup(top[0]?.id),
+      buildMiniAppReplyMarkup(top[0]?.id, lang),
     );
     return;
   }
 
   await sendTelegramMessage(
     chatId,
-    '🛍 Все актуальные цены, фото и размеры доступны в нашем каталоге по кнопке ниже.\n📍 Самовывоз: Шайхантахурский р-н, возле Онкологической больницы.',
-    buildMiniAppReplyMarkup(),
+    t.fallbackInfo,
+    buildMiniAppReplyMarkup(null, lang),
   );
 }
 
 /** Processes a single Telegram update (runs after we've already replied 200). */
 async function handleTelegramUpdate(update: TgUpdate): Promise<void> {
+  if (update.callback_query) {
+    if (String(update.callback_query.from.id) !== config.adminTelegramId) {
+      await handleTelegramCustomerCallback(update.callback_query);
+    } else {
+      await answerCallbackQuery(update.callback_query.id);
+    }
+    return;
+  }
+
   const message = update.message;
   if (!message || !message.from) return;
   if (message.chat.type !== 'private') return;
@@ -3245,8 +3783,34 @@ app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
 // 11. BOOTSTRAP & GRACEFUL SHUTDOWN
 // =============================================================================
 
+async function syncTelegramBotSetup(): Promise<void> {
+  try {
+    await tgCall('setMyCommands', {
+      commands: [
+        { command: 'start', description: 'Welcome menu & Mini App' },
+        { command: 'catalog', description: 'Browse catalog in chat' },
+        { command: 'ai', description: 'Ask AI shopping assistant' },
+        { command: 'location', description: 'Store address & delivery' },
+        { command: 'lang', description: 'Change language (RU / UZ / EN)' },
+      ],
+    });
+    if (config.miniAppUrl && config.miniAppUrl.startsWith('https://')) {
+      await tgCall('setChatMenuButton', {
+        menu_button: {
+          type: 'web_app',
+          text: 'Shop',
+          web_app: { url: config.miniAppUrl },
+        },
+      });
+    }
+  } catch (err) {
+    console.warn('[telegram] bot menu/commands sync warning:', err);
+  }
+}
+
 const server: Server = app.listen(config.port, () => {
   console.log(`[server] Marvarid Girls backend listening on :${config.port}`);
+  void syncTelegramBotSetup();
 });
 
 function shutdown(signal: string): void {

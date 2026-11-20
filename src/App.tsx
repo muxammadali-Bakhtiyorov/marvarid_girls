@@ -78,6 +78,13 @@ const CONTACT_CACHE_KEY = 'marvarid_user_contact';
 
 function getInitialLanguage(): Language {
   try {
+    if (typeof window !== 'undefined') {
+      const paramLang = new URLSearchParams(window.location.search).get('lang');
+      if (paramLang === 'ru' || paramLang === 'uz' || paramLang === 'en') {
+        window.localStorage.setItem(LANG_STORAGE_KEY, paramLang);
+        return paramLang;
+      }
+    }
     const saved = window.localStorage.getItem(LANG_STORAGE_KEY);
     if (saved === 'ru' || saved === 'uz' || saved === 'en') {
       return saved;

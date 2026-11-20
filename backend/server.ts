@@ -212,9 +212,9 @@ if (!config.allowedOrigin) {
 }
 
 /** Image pipeline constants (tuned for fast mobile & Telegram Mini App loading). */
-const IMAGE_MAX_WIDTH_PX = 800;
-const IMAGE_TARGET_MAX_BYTES = 110 * 1024; // ~110KB
-const WEBP_QUALITY_STEPS: readonly number[] = [78, 68, 58, 48, 38, 28];
+const IMAGE_MAX_WIDTH_PX = 720;
+const IMAGE_TARGET_MAX_BYTES = 70 * 1024; // ~70KB
+const WEBP_QUALITY_STEPS: readonly number[] = [76, 66, 56, 46, 36, 28];
 const MAX_IMAGES_PER_PRODUCT = 10; // Telegram albums hold at most 10 items
 const ALBUM_FLUSH_DELAY_MS = 2000; // wait this long for remaining album parts
 const TELEGRAM_TIMEOUT_MS = 20_000;
@@ -756,7 +756,7 @@ async function toLightweightWebp(input: Buffer): Promise<Buffer> {
 
   let output: Buffer = Buffer.alloc(0);
   for (const quality of WEBP_QUALITY_STEPS) {
-    output = await pipeline.clone().webp({ quality, effort: 4 }).toBuffer();
+    output = await pipeline.clone().webp({ quality, effort: 3, smartSubsample: true }).toBuffer();
     if (output.length <= IMAGE_TARGET_MAX_BYTES) break;
   }
   return output;
@@ -3706,6 +3706,157 @@ app.patch(
 
     cachedCatalogSnapshot = null;
     res.status(200).json({ ok: true, product: data });
+  }),
+);
+
+/** Admin: record an offline boutique sale (deducts stock, optionally archives empty stock, and logs a paid order so revenue counts). */
+app.post(
+  '/api/admin/products/:id/sell-offline',
+  requireAdmin,
+  asyncHandler(async (req, res) => {
+    const productId = String(req.params.id ?? '').trim();
+    const body = isRecord(req.body) ? req.body : {};
+    const validSizes = ['8-9y', '10-11y', '12-13y', '14-16y'] as const;
+    const sizeRaw = typeof body.size === 'string' ? body.size : '';
+
+    if (!validSizes.includes(sizeRaw as (typeof validSizes)[number])) {
+      res.status(400).json({ ok: false, error: 'Valid size (8-9y..14-16y) is required' });
+      return;
+    }
+
+    const quantity = Math.floor(Number(body.quantity ?? 1));
+    if (!Number.isFinite(quantity) || quantity < 1 || quantity > 100) {
+      res.status(400).json({ ok: false, error: 'Quantity must be between 1 and 100' });
+      return;
+    }
+
+    const paymentMethodRaw = typeof body.paymentMethod === 'string' ? body.paymentMethod : 'Cash';
+    const paymentProvider =
+      paymentMethodRaw === 'Card'
+        ? 'offline_card'
+        : paymentMethodRaw === 'Transfer'
+        ? 'offline_transfer'
+        : 'offline_cash';
+
+    const note = typeof body.note === 'string' ? body.note.trim().slice(0, 120) : '';
+    const archiveIfEmpty = body.archiveIfEmpty !== false;
+
+    const { data: existing, error: fetchErr } = await supabase
+      .from('products')
+      .select('id,title,price_uzs,age_sizes,category,images,status,created_at')
+      .eq('id', productId)
+      .maybeSingle();
+
+    if (fetchErr) {
+      throw new Error(`Supabase product lookup failed: ${fetchErr.message}`);
+    }
+    if (!existing) {
+      res.status(404).json({ ok: false, error: 'Product not found' });
+      return;
+    }
+
+    const currentSizes: Record<string, number> = {
+      '8-9y': Math.max(0, Number((existing.age_sizes as Record<string, unknown> | null)?.['8-9y'] ?? 0) || 0),
+      '10-11y': Math.max(0, Number((existing.age_sizes as Record<string, unknown> | null)?.['10-11y'] ?? 0) || 0),
+      '12-13y': Math.max(0, Number((existing.age_sizes as Record<string, unknown> | null)?.['12-13y'] ?? 0) || 0),
+      '14-16y': Math.max(0, Number((existing.age_sizes as Record<string, unknown> | null)?.['14-16y'] ?? 0) || 0),
+    };
+
+    const availableQty = currentSizes[sizeRaw] ?? 0;
+    if (availableQty < quantity) {
+      res.status(400).json({
+        ok: false,
+        error: `Not enough stock for size ${sizeRaw} (available: ${availableQty})`,
+      });
+      return;
+    }
+
+    const basePrice = Math.max(0, Number(existing.price_uzs ?? 0) || 0);
+    const requestedPrice = Number(body.unitPriceUzs);
+    const unitPriceUzs =
+      Number.isFinite(requestedPrice) && requestedPrice >= 0
+        ? Math.round(requestedPrice)
+        : basePrice;
+    const totalUzs = unitPriceUzs * quantity;
+    const discountUzs = Math.max(0, (basePrice - unitPriceUzs) * quantity);
+
+    const updatedSizes: Record<string, number> = {
+      ...currentSizes,
+      [sizeRaw]: Math.max(0, availableQty - quantity),
+    };
+    const remainingTotal = Object.values(updatedSizes).reduce((sum, n) => sum + n, 0);
+
+    const productPatch: Record<string, unknown> = {
+      age_sizes: updatedSizes,
+    };
+    if (archiveIfEmpty && remainingTotal === 0 && existing.status !== 'archived') {
+      productPatch.status = 'archived';
+    }
+
+    const { data: updatedProduct, error: updateErr } = await supabase
+      .from('products')
+      .update(productPatch)
+      .eq('id', productId)
+      .select('id,title,price_uzs,age_sizes,category,images,status,created_at')
+      .single();
+
+    if (updateErr || !updatedProduct) {
+      throw new Error(`Supabase product stock update failed: ${updateErr?.message ?? 'Unknown error'}`);
+    }
+
+    const customerName = note ? `Оффлайн-продажа (${note})` : 'Оффлайн-продажа (Магазин)';
+    const orderItems = [
+      {
+        productId: String(existing.id),
+        title: String(existing.title ?? 'Item'),
+        size: sizeRaw,
+        quantity,
+        priceUzs: unitPriceUzs,
+      },
+    ];
+
+    const fullOrderPayload = {
+      total_uzs: totalUzs,
+      status: 'paid',
+      payment_provider: paymentProvider,
+      customer_name: customerName,
+      phone: 'В магазине',
+      delivery_method: 'pickup',
+      address: 'Магазин Marvarid Girls (Шайхантахурский р-н)',
+      promo_code: null,
+      discount_uzs: discountUzs,
+      items: orderItems,
+      paid_at: new Date().toISOString(),
+    };
+
+    let insertedOrder: Record<string, unknown> | null = null;
+    const { data: orderData, error: orderErr } = await supabase
+      .from('orders')
+      .insert(fullOrderPayload)
+      .select('*')
+      .single();
+
+    if (orderErr || !orderData) {
+      const { data: fallbackOrder, error: fallbackErr } = await supabase
+        .from('orders')
+        .insert({
+          total_uzs: totalUzs,
+          status: 'paid',
+          payment_provider: paymentProvider,
+        })
+        .select('*')
+        .single();
+
+      if (fallbackErr || !fallbackOrder) {
+        throw new Error(`Supabase offline order insert failed: ${fallbackErr?.message ?? orderErr?.message}`);
+      }
+      insertedOrder = fallbackOrder as Record<string, unknown>;
+    } else {
+      insertedOrder = orderData as Record<string, unknown>;
+    }
+
+    cachedCatalogSnapshot = null;
+    res.status(200).json({ ok: true, product: updatedProduct, order: insertedOrder });
   }),
 );
 

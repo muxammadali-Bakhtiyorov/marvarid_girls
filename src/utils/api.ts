@@ -1,6 +1,7 @@
 import type {
   AgeSizeKey,
   DeliveryMethod,
+  OfflinePaymentMethod,
   Order,
   OrderItem,
   OrderStatus,
@@ -84,6 +85,9 @@ function normalizePaymentProvider(raw?: string | null): PaymentProvider {
   const lower = (raw ?? '').toLowerCase();
   if (lower === 'payme') return 'Payme';
   if (lower === 'uzum') return 'Uzum';
+  if (lower === 'cash' || lower === 'offline_cash') return 'Cash';
+  if (lower === 'card' || lower === 'offline_card') return 'Card';
+  if (lower === 'transfer' || lower === 'offline_transfer') return 'Transfer';
   return 'Click';
 }
 
@@ -384,6 +388,34 @@ export async function cleanupAdminProducts(
     deletedCount: Number(data.deletedCount ?? 0),
     deletedImagesCount: Number(data.deletedImagesCount ?? 0),
     deletedIds: Array.isArray(data.deletedIds) ? data.deletedIds : [],
+  };
+}
+
+export async function sellOfflineAdminProduct(
+  baseUrl: string,
+  productId: string,
+  payload: {
+    size: AgeSizeKey;
+    quantity: number;
+    unitPriceUzs: number;
+    paymentMethod: OfflinePaymentMethod;
+    note?: string;
+    archiveIfEmpty?: boolean;
+  },
+  adminKey?: string,
+): Promise<{ product: Product; order: Order }> {
+  const data = await requestJson<{ product: RawDbProduct; order: RawDbOrder }>(
+    baseUrl,
+    `/api/admin/products/${encodeURIComponent(productId)}/sell-offline`,
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    },
+    adminKey,
+  );
+  return {
+    product: mapDbProduct(data.product),
+    order: mapDbOrder(data.order),
   };
 }
 

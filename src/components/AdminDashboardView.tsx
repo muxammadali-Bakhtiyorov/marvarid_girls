@@ -2,6 +2,7 @@ import { useMemo, useState, type FormEvent } from 'react';
 import {
   CheckCircle2,
   Clock,
+  ExternalLink,
   Eye,
   EyeOff,
   Archive,
@@ -10,14 +11,18 @@ import {
   RefreshCw,
   Search,
   Send,
+  ShoppingBag,
+  Store,
   Tag,
   Trash2,
   Truck,
+  X,
   XCircle,
 } from 'lucide-react';
 import { getLocalizedProductText, TRANSLATIONS, type Language } from '../i18n/translations';
 import type {
   AgeSizeKey,
+  OfflinePaymentMethod,
   Order,
   OrderStatus,
   Product,
@@ -25,7 +30,13 @@ import type {
   ProductStatus,
   PromoCode,
 } from '../types/store';
-import { formatUZS, getTotalStock, normalizeCategoryKey, parseTelegramCaption } from '../utils/format';
+import {
+  formatUZS,
+  getTotalStock,
+  normalizeCategoryKey,
+  parseTelegramCaption,
+  splitAddressAndMapsUrl,
+} from '../utils/format';
 import { SafeImage } from './SafeImage';
 
 interface AdminDashboardViewProps {
@@ -45,6 +56,17 @@ interface AdminDashboardViewProps {
   onAddTelegramDraft: (product: Product) => void;
   onDeleteProduct: (productId: string) => Promise<void> | void;
   onCleanupProducts: (statuses: Array<'draft' | 'archived'>) => Promise<void> | void;
+  onSellOffline: (
+    productId: string,
+    payload: {
+      size: AgeSizeKey;
+      quantity: number;
+      unitPriceUzs: number;
+      paymentMethod: OfflinePaymentMethod;
+      note?: string;
+      archiveIfEmpty: boolean;
+    },
+  ) => Promise<void>;
   onUpdateOrderStatus: (orderId: string, status: OrderStatus) => void;
   onCreatePromo: (promo: PromoCode) => void;
   onTogglePromo: (promoId: string) => void;
@@ -72,6 +94,7 @@ export function AdminDashboardView({
   onAddTelegramDraft,
   onDeleteProduct,
   onCleanupProducts,
+  onSellOffline,
   onUpdateOrderStatus,
   onCreatePromo,
   onTogglePromo,
@@ -87,6 +110,17 @@ export function AdminDashboardView({
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [cleanupTarget, setCleanupTarget] = useState<'draft' | 'archived' | null>(null);
   const [isCleaningUp, setIsCleaningUp] = useState(false);
+
+  // Offline Sale modal state
+  const [offlineSaleProduct, setOfflineSaleProduct] = useState<Product | null>(null);
+  const [offlineSize, setOfflineSize] = useState<AgeSizeKey>('10-11y');
+  const [offlineQty, setOfflineQty] = useState(1);
+  const [offlineUnitPrice, setOfflineUnitPrice] = useState('');
+  const [offlinePayment, setOfflinePayment] = useState<OfflinePaymentMethod>('Cash');
+  const [offlineNote, setOfflineNote] = useState('');
+  const [offlineArchiveZero, setOfflineArchiveZero] = useState(true);
+  const [offlineError, setOfflineError] = useState('');
+  const [isRecordingOffline, setIsRecordingOffline] = useState(false);
 
   const [adminKeyInput, setAdminKeyInput] = useState('');
   const [showTgForm, setShowTgForm] = useState(false);
@@ -119,13 +153,79 @@ export function AdminDashboardView({
   const analytics = useMemo(() => {
     const paidOrShipped = orders.filter((o) => o.status === 'paid' || o.status === 'shipped');
     const revenue = paidOrShipped.reduce((sum, o) => sum + o.totalUzs, 0);
+    const offlinePaid = paidOrShipped.filter(
+      (o) =>
+        o.paymentProvider === 'Cash' ||
+        o.paymentProvider === 'Card' ||
+        o.paymentProvider === 'Transfer',
+    );
+    const offlineRevenue = offlinePaid.reduce((sum, o) => sum + o.totalUzs, 0);
+    const onlineRevenue = Math.max(0, revenue - offlineRevenue);
     const totalOrders = orders.length;
     const aov = paidOrShipped.length > 0 ? Math.round(revenue / paidOrShipped.length) : 0;
     const draftCount = products.filter((p) => p.status === 'draft').length;
     const archivedCount = products.filter((p) => p.status === 'archived').length;
     const publishedCount = products.filter((p) => p.status === 'published').length;
-    return { revenue, totalOrders, aov, draftCount, archivedCount, publishedCount };
+    return {
+      revenue,
+      onlineRevenue,
+      offlineRevenue,
+      totalOrders,
+      aov,
+      draftCount,
+      archivedCount,
+      publishedCount,
+    };
   }, [orders, products]);
+
+  const openOfflineSaleModal = (product: Product) => {
+    const firstInStock =
+      ALL_SIZE_KEYS.find((sz) => (product.ageSizes[sz] ?? 0) > 0) ?? '10-11y';
+    setOfflineSaleProduct(product);
+    setOfflineSize(firstInStock);
+    setOfflineQty(1);
+    setOfflineUnitPrice(String(product.priceUzs));
+    setOfflinePayment('Cash');
+    setOfflineNote('');
+    setOfflineArchiveZero(true);
+    setOfflineError('');
+  };
+
+  const handleConfirmOfflineSale = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!offlineSaleProduct || isRecordingOffline) return;
+
+    const maxQty = offlineSaleProduct.ageSizes[offlineSize] ?? 0;
+    if (maxQty <= 0) {
+      setOfflineError(t.admin.offlineNoStockHint);
+      return;
+    }
+
+    const cleanQty = Math.min(maxQty, Math.max(1, Math.floor(offlineQty)));
+    const parsedPrice = Number(offlineUnitPrice);
+    const unitPriceUzs =
+      Number.isFinite(parsedPrice) && parsedPrice >= 0
+        ? Math.round(parsedPrice)
+        : offlineSaleProduct.priceUzs;
+
+    setOfflineError('');
+    setIsRecordingOffline(true);
+    try {
+      await onSellOffline(offlineSaleProduct.id, {
+        size: offlineSize,
+        quantity: cleanQty,
+        unitPriceUzs,
+        paymentMethod: offlinePayment,
+        note: offlineNote.trim() || undefined,
+        archiveIfEmpty: offlineArchiveZero,
+      });
+      setOfflineSaleProduct(null);
+    } catch (err) {
+      setOfflineError(err instanceof Error ? err.message : 'Failed to record sale');
+    } finally {
+      setIsRecordingOffline(false);
+    }
+  };
 
   const handleConfirmDelete = async (productId: string) => {
     if (deletingId) return;
@@ -180,10 +280,10 @@ export function AdminDashboardView({
     try {
       const parsed = parseTelegramCaption(tgCaption);
       const imageByCategory: Record<string, string> = {
-        Hoodies: '/src/assets/images/product_varsity_jacket_1795025119272.jpg',
-        Dresses: '/src/assets/images/product_lilac_sundress_1795025137222.jpg',
-        Denim: '/src/assets/images/product_cargo_denim_1795025119053.jpg',
-        Sets: '/src/assets/images/product_sunshine_knit_set_1795025138443.jpg',
+        Hoodies: '/src/assets/images/product_varsity_jacket_1795025119272.webp',
+        Dresses: '/src/assets/images/product_lilac_sundress_1795025137222.webp',
+        Denim: '/src/assets/images/product_cargo_denim_1795025119053.webp',
+        Sets: '/src/assets/images/product_sunshine_knit_set_1795025138443.webp',
       };
 
       const newDraft: Product = {
@@ -201,7 +301,7 @@ export function AdminDashboardView({
         },
         images: [
           imageByCategory[parsed.category] ??
-            '/src/assets/images/product_berry_hoodie_set_1795025116571.jpg',
+            '/src/assets/images/product_berry_hoodie_set_1795025116571.webp',
         ],
         description: 'Uploaded via Telegram Bot as WebP to Cloudflare R2.',
         fabric: '100% Breathable Cotton Blend',
@@ -378,7 +478,14 @@ export function AdminDashboardView({
             <div className="text-base sm:text-2xl font-bold text-zinc-950 tabular-nums leading-tight">
               {formatUZS(analytics.revenue, lang)}
             </div>
-            <div className="text-[11px] sm:text-xs text-zinc-500">{t.admin.revenueSub}</div>
+            <div className="text-[11px] sm:text-xs text-zinc-500 tabular-nums">
+              {analytics.offlineRevenue > 0
+                ? t.admin.revenueBreakdown(
+                    formatUZS(analytics.onlineRevenue, lang),
+                    formatUZS(analytics.offlineRevenue, lang),
+                  )
+                : t.admin.revenueSub}
+            </div>
           </div>
 
           <div className="bg-white border border-zinc-200 rounded-xl p-3.5 sm:p-5 space-y-1">
@@ -703,14 +810,29 @@ export function AdminDashboardView({
                           </button>
                         </div>
                       ) : (
-                        <button
-                          type="button"
-                          onClick={() => setConfirmDeleteId(prod.id)}
-                          className="w-full py-2 px-3 rounded-lg border border-zinc-200 hover:border-rose-300 hover:bg-rose-50 hover:text-rose-700 text-zinc-600 text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                          <span>{t.admin.deleteBtn}</span>
-                        </button>
+                        <div className="grid grid-cols-2 gap-2">
+                          <button
+                            type="button"
+                            disabled={totalStock <= 0}
+                            onClick={() => openOfflineSaleModal(prod)}
+                            className={`py-2 px-3 rounded-lg border text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-all active:scale-[0.98] ${
+                              totalStock > 0
+                                ? 'border-emerald-200 bg-emerald-50 hover:bg-emerald-600 hover:text-white text-emerald-700 cursor-pointer'
+                                : 'border-zinc-200 bg-zinc-50 text-zinc-400 cursor-not-allowed'
+                            }`}
+                          >
+                            <ShoppingBag className="w-3.5 h-3.5 shrink-0" />
+                            <span className="truncate">{t.admin.sellOfflineBtn}</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteId(prod.id)}
+                            className="py-2 px-3 rounded-lg border border-zinc-200 hover:border-rose-300 hover:bg-rose-50 hover:text-rose-700 text-zinc-600 text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                            <span className="truncate">{t.admin.deleteBtn}</span>
+                          </button>
+                        </div>
                       )}
                     </div>
                   );
@@ -890,15 +1012,31 @@ export function AdminDashboardView({
                                   </button>
                                 </div>
                               ) : (
-                                <button
-                                  type="button"
-                                  onClick={() => setConfirmDeleteId(prod.id)}
-                                  title={t.admin.deleteBtn}
-                                  aria-label={`${t.admin.deleteBtn} ${localized.title}`}
-                                  className="p-1.5 rounded-lg border border-zinc-200 text-zinc-400 hover:text-rose-600 hover:border-rose-300 hover:bg-rose-50 transition-colors cursor-pointer"
-                                >
-                                  <Trash2 className="w-3.5 h-3.5" />
-                                </button>
+                                <div className="inline-flex items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    disabled={totalStock <= 0}
+                                    onClick={() => openOfflineSaleModal(prod)}
+                                    title={t.admin.sellOfflineBtn}
+                                    className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold transition-all active:scale-95 ${
+                                      totalStock > 0
+                                        ? 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-600 hover:text-white cursor-pointer'
+                                        : 'border-zinc-200 bg-zinc-50 text-zinc-300 cursor-not-allowed'
+                                    }`}
+                                  >
+                                    <ShoppingBag className="w-3 h-3" />
+                                    <span>{t.admin.sellOfflineBtn}</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmDeleteId(prod.id)}
+                                    title={t.admin.deleteBtn}
+                                    aria-label={`${t.admin.deleteBtn} ${localized.title}`}
+                                    className="p-1.5 rounded-lg border border-zinc-200 text-zinc-400 hover:text-rose-600 hover:border-rose-300 hover:bg-rose-50 transition-colors cursor-pointer"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                </div>
                               )}
                             </div>
                           </td>
@@ -970,7 +1108,25 @@ export function AdminDashboardView({
                     <div className="bg-zinc-50 rounded-lg p-3 space-y-1 text-xs">
                       <div className="font-semibold text-zinc-950">{order.customerName}</div>
                       <div className="font-mono text-zinc-600">{order.phone}</div>
-                      <div className="text-zinc-600 break-words">{order.address}</div>
+                      {(() => {
+                        const parsed = splitAddressAndMapsUrl(order.address);
+                        return parsed.mapsUrl ? (
+                          <div className="space-y-0.5">
+                            <div className="text-zinc-600 break-words">{parsed.displayAddress}</div>
+                            <a
+                              href={parsed.mapsUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1 text-rose-600 hover:text-rose-700 font-semibold"
+                            >
+                              <span>{t.mapPicker.openPinnedMap}</span>
+                              <ExternalLink className="w-3 h-3" />
+                            </a>
+                          </div>
+                        ) : (
+                          <div className="text-zinc-600 break-words">{order.address}</div>
+                        );
+                      })()}
                     </div>
 
                     <ul className="space-y-1 text-xs">
@@ -1080,9 +1236,27 @@ export function AdminDashboardView({
                         <td className="py-3.5 px-4 min-w-[210px]">
                           <div className="font-semibold text-zinc-950">{order.customerName}</div>
                           <div className="font-mono text-zinc-500">{order.phone}</div>
-                          <div className="text-zinc-500 truncate max-w-[240px] mt-0.5">
-                            {order.address}
-                          </div>
+                          {(() => {
+                            const parsed = splitAddressAndMapsUrl(order.address);
+                            return parsed.mapsUrl ? (
+                              <div className="mt-0.5 space-y-0.5 max-w-[240px]">
+                                <div className="text-zinc-500 truncate">{parsed.displayAddress}</div>
+                                <a
+                                  href={parsed.mapsUrl}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="inline-flex items-center gap-1 text-[11px] font-semibold text-rose-600 hover:text-rose-700"
+                                >
+                                  <span>{t.mapPicker.openPinnedMap}</span>
+                                  <ExternalLink className="w-2.5 h-2.5" />
+                                </a>
+                              </div>
+                            ) : (
+                              <div className="text-zinc-500 truncate max-w-[240px] mt-0.5">
+                                {order.address}
+                              </div>
+                            );
+                          })()}
                         </td>
 
                         <td className="py-3.5 px-4 min-w-[200px]">
@@ -1337,6 +1511,242 @@ export function AdminDashboardView({
           </>
         )}
       </div>
+
+      {/* Offline Sale Modal */}
+      {offlineSaleProduct && (
+        <div
+          className="fixed inset-0 z-[70] flex items-center justify-center p-4 bg-zinc-950/55 backdrop-blur-xs mg-backdrop-enter"
+          onClick={() => !isRecordingOffline && setOfflineSaleProduct(null)}
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="offline-sale-title"
+        >
+          <form
+            onSubmit={handleConfirmOfflineSale}
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white rounded-2xl border border-zinc-200 max-w-md w-full p-5 sm:p-6 shadow-2xl space-y-4 max-h-[92vh] overflow-y-auto mg-modal-enter"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-start gap-2.5 min-w-0">
+                <div className="p-2 rounded-xl bg-emerald-50 text-emerald-700 border border-emerald-200 shrink-0">
+                  <Store className="w-4 h-4" />
+                </div>
+                <div className="min-w-0">
+                  <h2 id="offline-sale-title" className="font-display text-lg font-bold text-zinc-950">
+                    {t.admin.offlineModalTitle}
+                  </h2>
+                  <p className="text-xs text-zinc-500 mt-0.5 leading-snug">
+                    {t.admin.offlineModalSubtitle}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={isRecordingOffline}
+                onClick={() => setOfflineSaleProduct(null)}
+                aria-label={t.admin.cancelBtn}
+                className="p-1.5 rounded-lg text-zinc-400 hover:text-zinc-900 hover:bg-zinc-100 cursor-pointer shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Product Summary */}
+            <div className="flex items-center gap-3 p-3 rounded-xl bg-zinc-50 border border-zinc-200">
+              <div className="w-12 aspect-[3/4] rounded-lg overflow-hidden bg-zinc-100 border border-zinc-200 shrink-0">
+                <SafeImage
+                  src={offlineSaleProduct.images[0]}
+                  alt={offlineSaleProduct.title}
+                  className="w-full h-full object-cover"
+                />
+              </div>
+              <div className="min-w-0 flex-1">
+                <div className="text-sm font-semibold text-zinc-950 truncate">
+                  {offlineSaleProduct.title}
+                </div>
+                <div className="text-xs text-zinc-500 font-mono tabular-nums mt-0.5">
+                  {formatUZS(offlineSaleProduct.priceUzs, lang)}
+                </div>
+              </div>
+            </div>
+
+            {/* Size Selection */}
+            <div className="space-y-1.5">
+              <label className="block text-xs font-semibold text-zinc-700">
+                {t.admin.offlineSizeLabel}
+              </label>
+              <div className="grid grid-cols-4 gap-2">
+                {ALL_SIZE_KEYS.map((sz) => {
+                  const avail = offlineSaleProduct.ageSizes[sz] ?? 0;
+                  const active = offlineSize === sz;
+                  return (
+                    <button
+                      key={sz}
+                      type="button"
+                      disabled={avail <= 0}
+                      onClick={() => {
+                        setOfflineSize(sz);
+                        setOfflineQty((prev) => Math.min(avail, Math.max(1, prev)));
+                      }}
+                      className={`py-2 px-1.5 rounded-xl border text-center transition-all ${
+                        avail <= 0
+                          ? 'border-zinc-200 bg-zinc-50 text-zinc-300 cursor-not-allowed'
+                          : active
+                          ? 'border-emerald-600 bg-emerald-50 text-emerald-800 ring-1 ring-emerald-600 cursor-pointer'
+                          : 'border-zinc-200 bg-white text-zinc-800 hover:border-zinc-400 cursor-pointer'
+                      }`}
+                    >
+                      <div className="font-mono text-xs font-bold">{sz}</div>
+                      <div className="text-[10px] tabular-nums opacity-80">{avail}</div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Qty + Price */}
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-semibold text-zinc-700 mb-1">
+                  {t.admin.offlineQtyLabel}
+                </label>
+                <div className="flex items-center justify-between border border-zinc-200 rounded-xl px-2.5 py-2 bg-white">
+                  <button
+                    type="button"
+                    onClick={() => setOfflineQty((q) => Math.max(1, q - 1))}
+                    className="w-7 h-7 rounded-lg bg-zinc-100 hover:bg-zinc-200 font-bold text-sm cursor-pointer"
+                  >
+                    −
+                  </button>
+                  <span className="font-mono text-sm font-bold tabular-nums">{offlineQty}</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const maxAvail = offlineSaleProduct.ageSizes[offlineSize] ?? 1;
+                      setOfflineQty((q) => Math.min(maxAvail, q + 1));
+                    }}
+                    className="w-7 h-7 rounded-lg bg-zinc-100 hover:bg-zinc-200 font-bold text-sm cursor-pointer"
+                  >
+                    +
+                  </button>
+                </div>
+              </div>
+
+              <div>
+                <label
+                  htmlFor="offline-unit-price"
+                  className="block text-xs font-semibold text-zinc-700 mb-1"
+                >
+                  {t.admin.offlinePriceLabel}
+                </label>
+                <input
+                  id="offline-unit-price"
+                  type="number"
+                  min={0}
+                  step={1000}
+                  required
+                  value={offlineUnitPrice}
+                  onChange={(e) => setOfflineUnitPrice(e.target.value)}
+                  className="w-full px-3 py-2.5 rounded-xl border border-zinc-200 font-mono text-sm focus:border-zinc-900 focus:outline-none"
+                />
+              </div>
+            </div>
+
+            {/* Payment Method */}
+            <div className="space-y-1.5">
+              <label className="block text-xs font-semibold text-zinc-700">
+                {t.admin.offlinePaymentLabel}
+              </label>
+              <div className="grid grid-cols-3 gap-2">
+                {(
+                  [
+                    { id: 'Cash', label: t.admin.offlineCash },
+                    { id: 'Card', label: t.admin.offlineCard },
+                    { id: 'Transfer', label: t.admin.offlineTransfer },
+                  ] as const
+                ).map((pm) => (
+                  <button
+                    key={pm.id}
+                    type="button"
+                    onClick={() => setOfflinePayment(pm.id)}
+                    className={`py-2 px-2 rounded-xl border text-xs font-semibold transition-all cursor-pointer ${
+                      offlinePayment === pm.id
+                        ? 'border-zinc-900 bg-zinc-900 text-white'
+                        : 'border-zinc-200 bg-white text-zinc-700 hover:border-zinc-400'
+                    }`}
+                  >
+                    {pm.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Optional Note + Auto Archive */}
+            <div className="space-y-2.5">
+              <div>
+                <label
+                  htmlFor="offline-note"
+                  className="block text-xs font-semibold text-zinc-700 mb-1"
+                >
+                  {t.admin.offlineNoteLabel}
+                </label>
+                <input
+                  id="offline-note"
+                  type="text"
+                  value={offlineNote}
+                  onChange={(e) => setOfflineNote(e.target.value)}
+                  placeholder={t.admin.offlineNotePlaceholder}
+                  className="w-full px-3 py-2 rounded-xl border border-zinc-200 text-sm focus:border-zinc-900 focus:outline-none"
+                />
+              </div>
+
+              <label className="flex items-center gap-2 text-xs text-zinc-700 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={offlineArchiveZero}
+                  onChange={(e) => setOfflineArchiveZero(e.target.checked)}
+                  className="rounded border-zinc-300 text-emerald-600 focus:ring-emerald-600"
+                />
+                <span>{t.admin.offlineArchiveZeroLabel}</span>
+              </label>
+            </div>
+
+            {offlineError && (
+              <p className="text-xs font-medium text-rose-600 bg-rose-50 border border-rose-200 rounded-lg px-3 py-2">
+                {offlineError}
+              </p>
+            )}
+
+            <div className="pt-2 border-t border-zinc-100 flex items-center justify-between gap-3">
+              <div className="text-xs text-zinc-500">
+                <div>{t.admin.offlineTotalLabel}</div>
+                <div className="text-base font-mono font-bold text-zinc-950 tabular-nums">
+                  {formatUZS(
+                    (Number.isFinite(Number(offlineUnitPrice))
+                      ? Math.max(0, Math.round(Number(offlineUnitPrice)))
+                      : offlineSaleProduct.priceUzs) * offlineQty,
+                    lang,
+                  )}
+                </div>
+              </div>
+              <button
+                type="submit"
+                disabled={isRecordingOffline || (offlineSaleProduct.ageSizes[offlineSize] ?? 0) <= 0}
+                className="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs sm:text-sm font-semibold transition-all active:scale-[0.98] cursor-pointer"
+              >
+                {t.admin.offlineConfirmBtn(
+                  formatUZS(
+                    (Number.isFinite(Number(offlineUnitPrice))
+                      ? Math.max(0, Math.round(Number(offlineUnitPrice)))
+                      : offlineSaleProduct.priceUzs) * offlineQty,
+                    lang,
+                  ),
+                )}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
     </div>
   );
 }

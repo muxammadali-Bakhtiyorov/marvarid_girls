@@ -26,14 +26,14 @@ export function SizeGuideModal({ lang, isOpen, onClose }: SizeGuideModalProps) {
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-zinc-950/50 backdrop-blur-xs"
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-zinc-950/50 backdrop-blur-xs mg-backdrop-enter"
       onClick={onClose}
       role="dialog"
       aria-modal="true"
       aria-labelledby="size-guide-title"
     >
       <div
-        className="bg-white rounded-2xl border border-zinc-200 max-w-xl w-full p-6 sm:p-8 shadow-xl space-y-6"
+        className="bg-white rounded-2xl border border-zinc-200 max-w-xl w-full p-6 sm:p-8 shadow-xl space-y-6 mg-modal-enter"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-start justify-between gap-4">

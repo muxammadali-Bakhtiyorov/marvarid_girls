@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Shirt } from 'lucide-react';
 
 interface SafeImageProps {
@@ -18,12 +18,25 @@ export function SafeImage({
   loading = 'lazy',
   fetchPriority = 'auto',
 }: SafeImageProps) {
+  const imgRef = useRef<HTMLImageElement | null>(null);
   const [hasError, setHasError] = useState(false);
   const [isLoaded, setIsLoaded] = useState(false);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     setHasError(false);
-    setIsLoaded(false);
+    const el = imgRef.current;
+    if (el && el.complete && el.naturalWidth > 0) {
+      setIsLoaded(true);
+    } else {
+      setIsLoaded(false);
+    }
+  }, [src]);
+
+  useEffect(() => {
+    const el = imgRef.current;
+    if (el && el.complete && el.naturalWidth > 0) {
+      setIsLoaded(true);
+    }
   }, [src]);
 
   if (hasError || !src) {
@@ -50,6 +63,7 @@ export function SafeImage({
         />
       )}
       <img
+        ref={imgRef}
         src={src}
         alt={alt}
         loading={loading}
@@ -58,7 +72,7 @@ export function SafeImage({
         referrerPolicy="no-referrer"
         onLoad={() => setIsLoaded(true)}
         onError={() => setHasError(true)}
-        className={`${className} transition-opacity duration-200 ${
+        className={`${className} transition-opacity duration-300 ease-out ${
           isLoaded ? 'opacity-100' : 'opacity-0'
         }`}
       />

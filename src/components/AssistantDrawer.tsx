@@ -128,9 +128,9 @@ export function AssistantDrawer({
       aria-modal="true"
       aria-label={t.assistant.title}
     >
-      <div className="fixed inset-0 bg-zinc-950/45 backdrop-blur-xs" onClick={onClose} />
+      <div className="fixed inset-0 bg-zinc-950/45 backdrop-blur-xs mg-backdrop-enter" onClick={onClose} />
 
-      <div className="relative z-10 w-full max-w-md bg-white h-full flex flex-col border-l border-zinc-200 shadow-2xl">
+      <div className="relative z-10 w-full max-w-md bg-white h-full flex flex-col border-l border-zinc-200 shadow-2xl mg-drawer-enter">
         {/* Header */}
         <div className="px-4 sm:px-6 py-4 border-b border-zinc-200 flex items-start justify-between gap-3">
           <div className="space-y-1 min-w-0">
@@ -256,7 +256,7 @@ export function AssistantDrawer({
               type="submit"
               disabled={isSending || input.trim() === ''}
               aria-label={t.assistant.sendBtn}
-              className="px-4 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center gap-1.5 shrink-0 transition-colors cursor-pointer"
+              className="px-4 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center gap-1.5 shrink-0 transition-all duration-150 active:scale-[0.98] cursor-pointer"
             >
               <Send className="w-3.5 h-3.5" />
             </button>

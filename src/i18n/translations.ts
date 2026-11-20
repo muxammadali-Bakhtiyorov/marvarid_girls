@@ -24,6 +24,7 @@ export interface TranslationBundle {
     profile: string;
     signIn: string;
     assistant: string;
+    home: string;
   };
   hero: {
     kickerLeft: string;
@@ -233,6 +234,25 @@ export interface TranslationBundle {
     cleanupConfirmText: (count: number) => string;
     cleanupConfirmBtn: string;
     cleanupStorageHint: string;
+    sellOfflineBtn: string;
+    offlineModalTitle: string;
+    offlineModalSubtitle: string;
+    offlineSizeLabel: string;
+    offlineQtyLabel: string;
+    offlinePriceLabel: string;
+    offlinePaymentLabel: string;
+    offlineCash: string;
+    offlineCard: string;
+    offlineTransfer: string;
+    offlineNoteLabel: string;
+    offlineNotePlaceholder: string;
+    offlineArchiveZeroLabel: string;
+    offlineTotalLabel: string;
+    offlineConfirmBtn: (totalFormatted: string) => string;
+    offlineNoStockHint: string;
+    revenueBreakdown: (onlineFormatted: string, offlineFormatted: string) => string;
+    offlineCustomerDefault: (note?: string) => string;
+    offlineStoreBadge: string;
   };
   footer: {
     tagline: string;
@@ -258,11 +278,32 @@ export interface TranslationBundle {
     synced: string;
     productDeleted: (imagesCount: number) => string;
     cleanupDeleted: (productsCount: number, imagesCount: number) => string;
+    offlineSaleRecorded: (title: string, size: string, totalFormatted: string) => string;
   };
   location: {
     openOnMap: string;
     googleMaps: string;
     yandexMaps: string;
+  };
+  mapPicker: {
+    pickOnMapBtn: string;
+    changePinBtn: string;
+    pinAttachedBadge: string;
+    openPinnedMap: string;
+    modalTitle: string;
+    searchPlaceholder: string;
+    useMyLocationBtn: string;
+    locatingBtn: string;
+    locationDeniedError: string;
+    tapMapHint: string;
+    resolvingAddress: string;
+    selectedAddressLabel: string;
+    landmarkLabel: string;
+    landmarkPlaceholder: string;
+    confirmLocationBtn: string;
+    storeMarkerTitle: string;
+    mapUnavailableHint: string;
+    coordinatesLabel: string;
   };
   auth: {
     continueWithGoogle: string;
@@ -339,6 +380,7 @@ export const TRANSLATIONS: Record<Language, TranslationBundle> = {
       profile: 'Профиль',
       signIn: 'Войти',
       assistant: 'AI Помощник',
+      home: 'Главная',
     },
     hero: {
       kickerLeft: 'Возраст 8–16 лет',
@@ -568,6 +610,27 @@ export const TRANSLATIONS: Record<Language, TranslationBundle> = {
         `Удалить безвозвратно ${count} поз. из базы и их фото из хранилища R2?`,
       cleanupConfirmBtn: 'Да, удалить навсегда',
       cleanupStorageHint: 'Освобождает место в Supabase и Cloudflare R2',
+      sellOfflineBtn: 'Продано оффлайн',
+      offlineModalTitle: 'Оффлайн-продажа в магазине',
+      offlineModalSubtitle: 'Спишет остаток и учтёт сумму в выручке (без потери статистики).',
+      offlineSizeLabel: 'Какой размер продан?',
+      offlineQtyLabel: 'Количество (шт.)',
+      offlinePriceLabel: 'Цена продажи за 1 шт. (сум)',
+      offlinePaymentLabel: 'Способ оплаты в магазине',
+      offlineCash: 'Наличные',
+      offlineCard: 'Терминал / Карта',
+      offlineTransfer: 'Перевод (P2P)',
+      offlineNoteLabel: 'Комментарий (необязательно)',
+      offlineNotePlaceholder: 'Например: скидка постоянной клиентке',
+      offlineArchiveZeroLabel: 'Убрать в архив, если остаток станет 0 шт.',
+      offlineTotalLabel: 'Итого в кассу',
+      offlineConfirmBtn: (totalFormatted) => `Провести продажу · ${totalFormatted}`,
+      offlineNoStockHint: 'У этого товара сейчас 0 шт. на остатке — сначала добавьте +1 на размере.',
+      revenueBreakdown: (onlineFormatted, offlineFormatted) =>
+        `Онлайн: ${onlineFormatted} · Оффлайн: ${offlineFormatted}`,
+      offlineCustomerDefault: (note) =>
+        note ? `Оффлайн-продажа (${note})` : 'Оффлайн-продажа (Магазин)',
+      offlineStoreBadge: 'Оффлайн (в магазине)',
     },
     footer: {
       tagline: 'Стильная и удобная одежда на каждый день для девочек 8–16 лет по всему Узбекистану.',
@@ -597,11 +660,33 @@ export const TRANSLATIONS: Record<Language, TranslationBundle> = {
           : 'Товар полностью удалён',
       cleanupDeleted: (productsCount, imagesCount) =>
         `Удалено товаров: ${productsCount}, очищено фото в R2: ${imagesCount}`,
+      offlineSaleRecorded: (title, size, totalFormatted) =>
+        `Продажа учтена: «${title}» (${size}) · +${totalFormatted}`,
     },
     location: {
       openOnMap: 'Открыть на карте',
       googleMaps: 'Google Карты',
       yandexMaps: 'Яндекс Карты',
+    },
+    mapPicker: {
+      pickOnMapBtn: 'Указать на карте',
+      changePinBtn: 'Изменить точку на карте',
+      pinAttachedBadge: 'Точка на карте прикреплена для курьера',
+      openPinnedMap: 'Точка на карте',
+      modalTitle: 'Выберите точку доставки на карте',
+      searchPlaceholder: 'Введите улицу, массив или ориентир в Ташкенте...',
+      useMyLocationBtn: 'Моё местоположение',
+      locatingBtn: 'Определяем...',
+      locationDeniedError: 'Не удалось получить GPS. Нажмите на карту или перетащите маркер вручную.',
+      tapMapHint: 'Нажмите на карту или перетащите маркер к вашему дому или подъезду.',
+      resolvingAddress: 'Определяем адрес...',
+      selectedAddressLabel: 'Выбранный адрес',
+      landmarkLabel: 'Подъезд, квартира или ориентир (необязательно)',
+      landmarkPlaceholder: 'Например: подъезд 2, кв 14, ориентир — школа №12',
+      confirmLocationBtn: 'Подставить этот адрес',
+      storeMarkerTitle: 'Магазин Marvarid Girls (самовывоз)',
+      mapUnavailableHint: 'Не удалось загрузить поиск. Нажмите на нужную точку прямо на карте.',
+      coordinatesLabel: 'Координаты',
     },
     auth: {
       continueWithGoogle: 'Войти через Google',
@@ -754,6 +839,7 @@ export const TRANSLATIONS: Record<Language, TranslationBundle> = {
       profile: 'Profil',
       signIn: 'Kirish',
       assistant: 'AI Yordamchi',
+      home: 'Bosh sahifa',
     },
     hero: {
       kickerLeft: '8–16 yoshli qizlar uchun',
@@ -982,6 +1068,27 @@ export const TRANSLATIONS: Record<Language, TranslationBundle> = {
         `${count} ta mahsulot va ularning R2 xotiradagi rasmlari butunlay o‘chirilsinmi?`,
       cleanupConfirmBtn: 'Ha, butunlay o‘chirish',
       cleanupStorageHint: 'Supabase va Cloudflare R2 xotirasini bo‘shatadi',
+      sellOfflineBtn: 'Oflayn sotildi',
+      offlineModalTitle: 'Do‘konda oflayn sotuv',
+      offlineModalSubtitle: 'Qoldiqdan ayiradi va summani tushumga qo‘shib hisoblaydi.',
+      offlineSizeLabel: 'Qaysi o‘lcham sotildi?',
+      offlineQtyLabel: 'Soni (dona)',
+      offlinePriceLabel: '1 dona sotuv narxi (so‘m)',
+      offlinePaymentLabel: 'To‘lov turi',
+      offlineCash: 'Naqd pul',
+      offlineCard: 'Terminal / Karta',
+      offlineTransfer: 'Karta o‘tkazmasi',
+      offlineNoteLabel: 'Izoh (ixtiyoriy)',
+      offlineNotePlaceholder: 'Masalan: doimiy mijozga chegirma',
+      offlineArchiveZeroLabel: 'Qoldiq 0 dona bo‘lsa arxivga o‘tkazish',
+      offlineTotalLabel: 'Kassaga jami',
+      offlineConfirmBtn: (totalFormatted) => `Sotuvni saqlash · ${totalFormatted}`,
+      offlineNoStockHint: 'Bu mahsulotda qoldiq 0 dona — avval o‘lchamga +1 qo‘shing.',
+      revenueBreakdown: (onlineFormatted, offlineFormatted) =>
+        `Onlayn: ${onlineFormatted} · Oflayn: ${offlineFormatted}`,
+      offlineCustomerDefault: (note) =>
+        note ? `Oflayn sotuv (${note})` : 'Oflayn sotuv (Do‘kon)',
+      offlineStoreBadge: 'Oflayn (do‘konda)',
     },
     footer: {
       tagline: 'O‘zbekiston bo‘ylab 8–16 yoshli qizlar uchun zamonaviy va qulay kundalik kiyimlar.',
@@ -1011,11 +1118,33 @@ export const TRANSLATIONS: Record<Language, TranslationBundle> = {
           : 'Mahsulot butunlay o‘chirildi',
       cleanupDeleted: (productsCount, imagesCount) =>
         `O‘chirildi: ${productsCount} ta mahsulot, ${imagesCount} ta R2 rasm`,
+      offlineSaleRecorded: (title, size, totalFormatted) =>
+        `Sotuv qo‘shildi: «${title}» (${size}) · +${totalFormatted}`,
     },
     location: {
       openOnMap: 'Xaritada ochish',
       googleMaps: 'Google Maps',
       yandexMaps: 'Yandex Xarita',
+    },
+    mapPicker: {
+      pickOnMapBtn: 'Xaritadan belgilash',
+      changePinBtn: 'Nuqtani o‘zgartirish',
+      pinAttachedBadge: 'Kuryer uchun xarita nuqtasi biriktirildi',
+      openPinnedMap: 'Xaritadagi nuqta',
+      modalTitle: 'Yetkazib berish nuqtasini tanlang',
+      searchPlaceholder: 'Toshkentdagi ko‘cha, mavze yoki mo‘ljalni kiriting...',
+      useMyLocationBtn: 'Mening joylashuvim',
+      locatingBtn: 'Aniqlanmoqda...',
+      locationDeniedError: 'GPS aniqlanmadi. Xaritani bosing yoki markerni qo‘lda suring.',
+      tapMapHint: 'Xaritani bosing yoki markerni uyingiz ustiga suring.',
+      resolvingAddress: 'Manzil aniqlanmoqda...',
+      selectedAddressLabel: 'Tanlangan manzil',
+      landmarkLabel: 'Podyezd, xonadon yoki mo‘ljal (ixtiyoriy)',
+      landmarkPlaceholder: 'Masalan: 2-podyezd, 14-xonadon, mo‘ljal — 12-maktab',
+      confirmLocationBtn: 'Manzilni qo‘yish',
+      storeMarkerTitle: 'Marvarid Girls do‘koni (olib ketish)',
+      mapUnavailableHint: 'Qidiruv vaqtincha ishlamadi. Kerakli nuqtani xaritadan bosing.',
+      coordinatesLabel: 'Koordinatalar',
     },
     auth: {
       continueWithGoogle: 'Google orqali kirish',
@@ -1168,6 +1297,7 @@ export const TRANSLATIONS: Record<Language, TranslationBundle> = {
       profile: 'Profile',
       signIn: 'Sign In',
       assistant: 'AI Help',
+      home: 'Home',
     },
     hero: {
       kickerLeft: 'Ages 8 to 16',
@@ -1396,6 +1526,27 @@ export const TRANSLATIONS: Record<Language, TranslationBundle> = {
         `Permanently delete ${count} item(s) from database and remove their photos from R2 storage?`,
       cleanupConfirmBtn: 'Yes, delete forever',
       cleanupStorageHint: 'Frees space in Supabase and Cloudflare R2',
+      sellOfflineBtn: 'Sold offline',
+      offlineModalTitle: 'Record In-Store Offline Sale',
+      offlineModalSubtitle: 'Deducts size stock and adds revenue directly to confirmed store totals.',
+      offlineSizeLabel: 'Which size was sold?',
+      offlineQtyLabel: 'Quantity (pcs)',
+      offlinePriceLabel: 'Sale price per item (UZS)',
+      offlinePaymentLabel: 'In-store payment method',
+      offlineCash: 'Cash',
+      offlineCard: 'Card Terminal',
+      offlineTransfer: 'Card Transfer',
+      offlineNoteLabel: 'Note (optional)',
+      offlineNotePlaceholder: 'e.g. Boutique discount applied',
+      offlineArchiveZeroLabel: 'Move to Archive if total stock reaches 0',
+      offlineTotalLabel: 'Total to revenue',
+      offlineConfirmBtn: (totalFormatted) => `Record Sale · ${totalFormatted}`,
+      offlineNoStockHint: 'Total stock is currently 0 — increment a size stock (+1) first.',
+      revenueBreakdown: (onlineFormatted, offlineFormatted) =>
+        `Online: ${onlineFormatted} · Offline: ${offlineFormatted}`,
+      offlineCustomerDefault: (note) =>
+        note ? `Offline sale (${note})` : 'Offline Store Sale',
+      offlineStoreBadge: 'Offline (In-store)',
     },
     footer: {
       tagline: 'Trendy, comfortable everyday outfits for girls aged 8 to 16 across Uzbekistan.',
@@ -1425,11 +1576,33 @@ export const TRANSLATIONS: Record<Language, TranslationBundle> = {
           : 'Product permanently deleted',
       cleanupDeleted: (productsCount, imagesCount) =>
         `Deleted ${productsCount} product(s) & freed ${imagesCount} R2 photo(s)`,
+      offlineSaleRecorded: (title, size, totalFormatted) =>
+        `Offline sale recorded: ${title} (${size}) · +${totalFormatted}`,
     },
     location: {
       openOnMap: 'Open on map',
       googleMaps: 'Google Maps',
       yandexMaps: 'Yandex Maps',
+    },
+    mapPicker: {
+      pickOnMapBtn: 'Pick on map',
+      changePinBtn: 'Change map pin',
+      pinAttachedBadge: 'Map pin attached for courier',
+      openPinnedMap: 'Pinned location',
+      modalTitle: 'Select delivery point on map',
+      searchPlaceholder: 'Search street, district, or landmark in Tashkent...',
+      useMyLocationBtn: 'Use my location',
+      locatingBtn: 'Locating...',
+      locationDeniedError: 'Could not detect GPS. Tap the map or drag the pin manually.',
+      tapMapHint: 'Tap anywhere on the map or drag the marker to your entrance.',
+      resolvingAddress: 'Resolving address...',
+      selectedAddressLabel: 'Selected address',
+      landmarkLabel: 'Apartment, entrance, or landmark (optional)',
+      landmarkPlaceholder: 'e.g. Entrance 2, Apt 14, near School #12',
+      confirmLocationBtn: 'Use this address',
+      storeMarkerTitle: 'Marvarid Girls Store (Pickup)',
+      mapUnavailableHint: 'Search could not load. Tap the desired point directly on the map.',
+      coordinatesLabel: 'Coordinates',
     },
     auth: {
       continueWithGoogle: 'Continue with Google',

@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react';
 import { ArrowRight, ExternalLink, MapPin, Ruler, Search, Sparkles, Truck, RefreshCw, ShieldCheck, X } from 'lucide-react';
 import { HERO_LOOKBOOK_IMAGE } from '../data/initialStoreData';
 import { getLocalizedProductText, TRANSLATIONS, type Language } from '../i18n/translations';
@@ -46,6 +47,17 @@ export function StorefrontView({
   onOpenSizeGuide,
 }: StorefrontViewProps) {
   const t = TRANSLATIONS[lang];
+  const [isDesktop, setIsDesktop] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.matchMedia('(min-width: 1024px)').matches : false,
+  );
+
+  useEffect(() => {
+    const mq = window.matchMedia('(min-width: 1024px)');
+    const onChange = (e: MediaQueryListEvent) => setIsDesktop(e.matches);
+    setIsDesktop(mq.matches);
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
 
   const categoryLabel = (cat: CategoryFilter | ProductCategory): string => {
     const normalized = normalizeCategoryKey(cat);
@@ -74,33 +86,33 @@ export function StorefrontView({
 
   return (
     <div className="bg-white">
-      {/* 1. Storefront Hero */}
+      {/* 1. Storefront Hero (compact on mobile with zero heavy image download) */}
       <section className="border-b border-zinc-200 bg-zinc-50/60">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 lg:py-12">
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-10 items-stretch">
-            <div className="lg:col-span-5 flex flex-col justify-center space-y-6 py-2">
-              <div className="text-xs font-semibold tracking-wide text-rose-600 flex flex-wrap items-center gap-2">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-5 sm:py-7 lg:py-12">
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 lg:gap-10 items-stretch">
+            <div className="lg:col-span-5 flex flex-col justify-center space-y-3.5 sm:space-y-5 py-1 lg:py-2">
+              <div className="text-[11px] sm:text-xs font-semibold tracking-wide text-rose-600 flex flex-wrap items-center gap-2">
                 <span>{t.hero.kickerLeft}</span>
                 <span aria-hidden="true">·</span>
                 <span>{t.hero.kickerRight}</span>
               </div>
 
-              <h1 className="font-display text-3xl sm:text-5xl font-extrabold tracking-tight text-zinc-950 leading-[1.1] text-balance">
+              <h1 className="font-display text-2xl sm:text-4xl lg:text-5xl font-extrabold tracking-tight text-zinc-950 leading-[1.12] text-balance">
                 {t.hero.headline}
               </h1>
 
-              <p className="text-sm sm:text-base text-zinc-600 leading-relaxed max-w-md">
+              <p className="text-xs sm:text-sm lg:text-base text-zinc-600 leading-relaxed max-w-md">
                 {t.hero.subtitle}
               </p>
 
-              <div className="flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-2.5 sm:gap-3 pt-1">
+              <div className="flex flex-row flex-wrap items-center gap-2 sm:gap-3 pt-0.5">
                 <button
                   type="button"
                   onClick={() => {
                     onSelectCategory('All');
                     scrollToCatalog();
                   }}
-                  className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-6 py-3 min-h-[44px] rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-sm font-semibold whitespace-nowrap shrink-0 transition-colors duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-600 focus-visible:ring-offset-2"
+                  className="flex-1 sm:flex-initial inline-flex items-center justify-center gap-2 px-4 sm:px-6 py-2.5 sm:py-3 min-h-[42px] sm:min-h-[44px] rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs sm:text-sm font-semibold whitespace-nowrap shrink-0 transition-all duration-150 active:scale-[0.98] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-600 focus-visible:ring-offset-2"
                 >
                   <span>{t.hero.shopCta}</span>
                   <ArrowRight className="w-4 h-4" />
@@ -109,25 +121,27 @@ export function StorefrontView({
                 <button
                   type="button"
                   onClick={onOpenSizeGuide}
-                  className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-5 py-3 min-h-[44px] rounded-lg bg-white border border-zinc-300 hover:border-zinc-900 text-zinc-900 text-sm font-semibold whitespace-nowrap shrink-0 transition-colors duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-900"
+                  className="flex-1 sm:flex-initial inline-flex items-center justify-center gap-1.5 sm:gap-2 px-3.5 sm:px-5 py-2.5 sm:py-3 min-h-[42px] sm:min-h-[44px] rounded-lg bg-white border border-zinc-300 hover:border-zinc-900 text-zinc-900 text-xs sm:text-sm font-semibold whitespace-nowrap shrink-0 transition-all duration-150 active:scale-[0.98] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-900"
                 >
-                  <Ruler className="w-4 h-4 text-zinc-600" />
+                  <Ruler className="w-4 h-4 text-zinc-600 shrink-0" />
                   <span>{t.hero.sizeGuideCta}</span>
                 </button>
               </div>
             </div>
 
-            <div className="lg:col-span-7">
-              <div className="relative h-full min-h-[280px] sm:min-h-[360px] lg:min-h-[440px] rounded-2xl overflow-hidden border border-zinc-200 bg-zinc-100">
-                <SafeImage
-                  src={HERO_LOOKBOOK_IMAGE}
-                  alt={t.hero.imageAlt}
-                  loading="eager"
-                  fetchPriority="high"
-                  className="w-full h-full object-cover object-center"
-                />
+            {isDesktop && (
+              <div className="hidden lg:block lg:col-span-7">
+                <div className="relative h-full min-h-[440px] rounded-2xl overflow-hidden border border-zinc-200 bg-zinc-100">
+                  <SafeImage
+                    src={HERO_LOOKBOOK_IMAGE}
+                    alt={t.hero.imageAlt}
+                    loading="eager"
+                    fetchPriority="high"
+                    className="w-full h-full object-cover object-center"
+                  />
+                </div>
               </div>
-            </div>
+            )}
           </div>
         </div>
       </section>
@@ -384,7 +398,15 @@ export function StorefrontView({
               return (
                 <article
                   key={product.id}
-                  className="group flex flex-col bg-white border border-zinc-200 rounded-2xl overflow-hidden hover:-translate-y-0.5 hover:shadow-lg transition-all duration-200"
+                  onMouseEnter={() => {
+                    for (const imgUrl of product.images.slice(0, 3)) {
+                      if (!imgUrl) continue;
+                      const pre = new Image();
+                      pre.decoding = 'async';
+                      pre.src = imgUrl;
+                    }
+                  }}
+                  className="group flex flex-col bg-white border border-zinc-200 rounded-2xl overflow-hidden hover:-translate-y-0.5 hover:shadow-lg transition-all duration-200 ease-out"
                 >
                   <button
                     type="button"
@@ -396,7 +418,7 @@ export function StorefrontView({
                       alt={localized.title}
                       loading={index < 2 ? 'eager' : 'lazy'}
                       fetchPriority={index === 0 ? 'high' : 'auto'}
-                      className="w-full h-full object-cover object-center group-hover:scale-[1.03] transition-transform duration-300"
+                      className="w-full h-full object-cover object-center group-hover:scale-[1.03] transition-transform duration-300 ease-out"
                     />
                   </button>
 
@@ -464,9 +486,9 @@ export function StorefrontView({
                                   ? t.catalog.addTitle(sizeKey, qty)
                                   : t.catalog.outTitle(sizeKey)
                               }
-                              className={`py-2 px-1 rounded-lg text-[11px] sm:text-xs font-mono font-medium whitespace-nowrap transition-colors duration-150 ${
+                              className={`py-2 px-1 rounded-lg text-[11px] sm:text-xs font-mono font-medium whitespace-nowrap transition-all duration-150 ${
                                 available
-                                  ? 'bg-zinc-100 text-zinc-900 hover:bg-rose-600 hover:text-white cursor-pointer'
+                                  ? 'bg-zinc-100 text-zinc-900 hover:bg-rose-600 hover:text-white active:scale-95 cursor-pointer'
                                   : 'bg-zinc-50 text-zinc-300 line-through cursor-not-allowed'
                               }`}
                             >

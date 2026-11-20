@@ -1,11 +1,46 @@
 import type { Language } from '../i18n/translations';
 import type { AgeSizeKey, CategoryFilter, ProductCategory } from '../types/store';
 
+export const STORE_COORDS = { lat: 41.347091, lng: 69.199376 } as const;
+export const TASHKENT_CENTER_COORDS = { lat: 41.311081, lng: 69.240562 } as const;
+
 export const STORE_GOOGLE_MAPS_URL =
   'https://www.google.com/maps?q=41.347091,69.199376&ll=41.347091,69.199376&z=16';
 
 export const STORE_YANDEX_MAPS_URL =
   'https://yandex.uz/maps/?pt=69.199376,41.347091&z=16&l=map';
+
+export function extractAddressCoords(address: string): { lat: number; lng: number } | null {
+  const osmMatch = address.match(/openstreetmap\.org\/\?mlat=(-?\d+(?:\.\d+)?)&mlon=(-?\d+(?:\.\d+)?)/i);
+  if (osmMatch) {
+    const lat = Number(osmMatch[1]);
+    const lng = Number(osmMatch[2]);
+    if (Number.isFinite(lat) && Number.isFinite(lng)) return { lat, lng };
+  }
+  const match = address.match(/(?:maps\.google\.com\/\?q=|google\.com\/maps\?q=)(-?\d+(?:\.\d+)?),\s*(-?\d+(?:\.\d+)?)/i);
+  if (!match) return null;
+  const lat = Number(match[1]);
+  const lng = Number(match[2]);
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
+  return { lat, lng };
+}
+
+export function splitAddressAndMapsUrl(address: string): {
+  displayAddress: string;
+  mapsUrl: string | null;
+} {
+  const match = address.match(
+    /\s*(?:—|-)?\s*(https:\/\/(?:www\.openstreetmap\.org\/\?mlat=|maps\.google\.com\/\?q=|www\.google\.com\/maps\?q=)[^\s]+)\s*$/i,
+  );
+  if (!match?.[1]) {
+    return { displayAddress: address, mapsUrl: null };
+  }
+  const cleanText = address.slice(0, match.index).trim();
+  return {
+    displayAddress: cleanText || address,
+    mapsUrl: match[1],
+  };
+}
 
 export function formatUZS(amount: number, lang: Language = 'ru'): string {
   const rounded = Math.round(amount);

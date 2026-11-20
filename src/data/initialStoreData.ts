@@ -1,6 +1,6 @@
 import type { AgeSizeSpec, Order, Product, PromoCode } from '../types/store';
 
-export const HERO_LOOKBOOK_IMAGE = '/src/assets/images/hero_marvarid_lookbook_1795025117248.jpg';
+export const HERO_LOOKBOOK_IMAGE = '/src/assets/images/hero_marvarid_lookbook_1795025117248.webp';
 
 export const AGE_SIZE_SPECS: AgeSizeSpec[] = [
   { key: '8-9y', ageLabel: '8–9 years', heightCm: '128–134 cm', chestCm: '66–69 cm', waistCm: '58–60 cm', hipsCm: '70–73 cm' },
@@ -24,8 +24,8 @@ export const INITIAL_PRODUCTS: Product[] = [
       captionRaw: 'Berry Fleece Hoodie & Jogger Set | 345000 | 8-9y:8, 10-11y:12, 12-13y:4, 14-16y:6 | Sets',
     },
     images: [
-      '/src/assets/images/product_berry_hoodie_set_1795025116571.jpg',
-      '/src/assets/images/hero_marvarid_lookbook_1795025117248.jpg',
+      '/src/assets/images/product_berry_hoodie_set_1795025116571.webp',
+      '/src/assets/images/hero_marvarid_lookbook_1795025117248.webp',
     ],
     description:
       'Brushed heavyweight cotton fleece hoodie paired with matching cuffed joggers. Relaxed drop-shoulder cut built for school mornings, dance practice, and weekend hangouts.',
@@ -47,8 +47,8 @@ export const INITIAL_PRODUCTS: Product[] = [
       captionRaw: 'Campus Collar Pleated Dress | 290000 | 8-9y:10, 10-11y:7, 12-13y:9, 14-16y:2 | Dresses',
     },
     images: [
-      '/src/assets/images/product_pleated_dress_1795025117138.jpg',
-      '/src/assets/images/hero_marvarid_lookbook_1795025117248.jpg',
+      '/src/assets/images/product_pleated_dress_1795025117138.webp',
+      '/src/assets/images/hero_marvarid_lookbook_1795025117248.webp',
     ],
     description:
       'Crisp contrast-collar navy dress with knife pleats, removable waist belt, and soft cotton lining for breathable comfort all day.',
@@ -70,8 +70,8 @@ export const INITIAL_PRODUCTS: Product[] = [
       captionRaw: 'Wide-Leg Utility Cargo Denim | 365000 | 8-9y:5, 10-11y:11, 12-13y:8, 14-16y:0 | Denim',
     },
     images: [
-      '/src/assets/images/product_cargo_denim_1795025119053.jpg',
-      '/src/assets/images/hero_marvarid_lookbook_1795025117248.jpg',
+      '/src/assets/images/product_cargo_denim_1795025119053.webp',
+      '/src/assets/images/hero_marvarid_lookbook_1795025117248.webp',
     ],
     description:
       'Light-wash relaxed wide-leg cargo jeans with deep side pockets and an internal adjustable elastic waist tab so they fit comfortably as she grows.',
@@ -88,8 +88,8 @@ export const INITIAL_PRODUCTS: Product[] = [
     status: 'published',
     source: 'manual',
     images: [
-      '/src/assets/images/product_varsity_jacket_1795025119272.jpg',
-      '/src/assets/images/hero_marvarid_lookbook_1795025117248.jpg',
+      '/src/assets/images/product_varsity_jacket_1795025119272.webp',
+      '/src/assets/images/hero_marvarid_lookbook_1795025117248.webp',
     ],
     description:
       'Lightweight lilac and cream varsity jacket with striped rib-knit cuffs, snap-button front, and soft brushed lining built for spring and autumn layering.',
@@ -111,8 +111,8 @@ export const INITIAL_PRODUCTS: Product[] = [
       captionRaw: 'Sunshine Stripe Knit & Chino Set | 315000 | 8-9y:11, 10-11y:9, 12-13y:6, 14-16y:4 | Sets',
     },
     images: [
-      '/src/assets/images/product_sunshine_knit_set_1795025138443.jpg',
-      '/src/assets/images/hero_marvarid_lookbook_1795025117248.jpg',
+      '/src/assets/images/product_sunshine_knit_set_1795025138443.webp',
+      '/src/assets/images/hero_marvarid_lookbook_1795025117248.webp',
     ],
     description:
       'Butter-yellow striped button cardigan paired with cream wide-leg cotton trousers. Breathable, cheerful, and easy to mix and match with existing wardrobe basics.',
@@ -134,8 +134,8 @@ export const INITIAL_PRODUCTS: Product[] = [
       captionRaw: 'Lilac Tiered Flutter Cotton Dress | 255000 | 8-9y:12, 10-11y:8, 12-13y:3, 14-16y:7 | Dresses',
     },
     images: [
-      '/src/assets/images/product_lilac_sundress_1795025137222.jpg',
-      '/src/assets/images/product_pleated_dress_1795025117138.jpg',
+      '/src/assets/images/product_lilac_sundress_1795025137222.webp',
+      '/src/assets/images/product_pleated_dress_1795025117138.webp',
     ],
     description:
       'Airy tiered cotton poplin midi dress with flutter sleeves and soft gathering—effortless for birthdays, family outings, and warm Tashkent afternoons.',
@@ -156,7 +156,7 @@ export const INITIAL_PRODUCTS: Product[] = [
       uploadedAt: '14 mins ago',
       captionRaw: 'Chill Oversized Berry Zip Hoodie | 245000 | 8-9y:6, 10-11y:10, 12-13y:8, 14-16y:5 | Hoodies',
     },
-    images: ['/src/assets/images/product_berry_hoodie_set_1795025116571.jpg'],
+    images: ['/src/assets/images/product_berry_hoodie_set_1795025116571.webp'],
     description:
       'Freshly uploaded via Telegram Bot. Soft brushed berry fleece hoodie with kangaroo pocket and double-lined hood.',
     fabric: '88% Cotton, 12% Polyester Fleece',
@@ -176,7 +176,7 @@ export const INITIAL_PRODUCTS: Product[] = [
       uploadedAt: '42 mins ago',
       captionRaw: 'Sky Wash Relaxed Street Jeans | 295000 | 10-11y:7, 12-13y:9, 14-16y:4 | Denim',
     },
-    images: ['/src/assets/images/product_cargo_denim_1795025119053.jpg'],
+    images: ['/src/assets/images/product_cargo_denim_1795025119053.webp'],
     description:
       'Freshly uploaded via Telegram Bot. Mid-rise relaxed straight-leg denim washed for immediate softness.',
     fabric: '100% Cotton Denim',

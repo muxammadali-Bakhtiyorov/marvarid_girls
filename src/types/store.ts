@@ -8,7 +8,9 @@ export type ProductStatus = 'draft' | 'published' | 'archived';
 
 export type OrderStatus = 'pending' | 'processing' | 'paid' | 'shipped' | 'cancelled' | 'refunded';
 
-export type PaymentProvider = 'Click' | 'Payme' | 'Uzum';
+export type OfflinePaymentMethod = 'Cash' | 'Card' | 'Transfer';
+
+export type PaymentProvider = 'Click' | 'Payme' | 'Uzum' | OfflinePaymentMethod;
 
 export type DeliveryMethod = 'courier' | 'pickup';
 

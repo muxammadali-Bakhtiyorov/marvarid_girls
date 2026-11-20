@@ -30,6 +30,17 @@ export function PaymentBrandMark({ provider, size = 'md' }: PaymentBadgeProps) {
     );
   }
 
+  if (provider === 'Cash' || provider === 'Card' || provider === 'Transfer') {
+    return (
+      <span
+        className={`inline-flex items-center justify-center rounded-md font-extrabold tracking-tight bg-emerald-50 text-emerald-700 border border-emerald-200 ${boxClass}`}
+      >
+        <span className="w-1.5 h-1.5 rounded-full bg-emerald-600 mr-1.5" aria-hidden="true" />
+        {provider}
+      </span>
+    );
+  }
+
   return (
     <span
       className={`inline-flex items-center justify-center rounded-md font-extrabold tracking-tight bg-[#7000FF]/12 text-[#5E00D9] ${boxClass}`}

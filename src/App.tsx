@@ -45,6 +45,7 @@ import type {
   CartItem,
   CategoryFilter,
   DeliveryMethod,
+  OfflinePaymentMethod,
   Order,
   OrderStatus,
   PaymentProvider,
@@ -68,11 +69,12 @@ import {
   fetchOrderStatusApi,
   fetchPublishedProducts,
   probeSameOriginProducts,
+  sellOfflineAdminProduct,
   toggleAdminPromo,
   updateAdminOrderStatus,
   updateAdminProduct,
 } from './utils/api';
-import { normalizeCategoryKey } from './utils/format';
+import { formatUZS, getTotalStock, normalizeCategoryKey } from './utils/format';
 import {
   getTelegramStartParam,
   getTelegramUser,
@@ -242,6 +244,39 @@ export default function App() {
 
   const t = TRANSLATIONS[lang];
   const isLiveMode = apiBaseUrl !== null;
+
+  // Preconnect to external R2/CDN origin and warm cache for top 3 product covers
+  useEffect(() => {
+    if (products.length === 0) return;
+    const coverUrls = products
+      .filter((p) => p.status === 'published')
+      .slice(0, 3)
+      .map((p) => p.images[0])
+      .filter((u): u is string => Boolean(u));
+
+    const firstExternal = coverUrls.find((u) => u.startsWith('https://'));
+    if (firstExternal) {
+      try {
+        const origin = new URL(firstExternal).origin;
+        const selector = `link[rel="preconnect"][href="${origin}"]`;
+        if (!document.head.querySelector(selector)) {
+          const link = document.createElement('link');
+          link.rel = 'preconnect';
+          link.href = origin;
+          link.crossOrigin = 'anonymous';
+          document.head.appendChild(link);
+        }
+      } catch {
+        // ignore invalid URL
+      }
+    }
+
+    for (const url of coverUrls) {
+      const img = new Image();
+      img.decoding = 'async';
+      img.src = url;
+    }
+  }, [products]);
 
   useEffect(() => {
     document.documentElement.lang = lang;
@@ -915,6 +950,88 @@ export default function App() {
     showToast(t.toasts.cleanupDeleted(targets.length, 0));
   };
 
+  const handleSellOfflineProduct = async (
+    productId: string,
+    payload: {
+      size: AgeSizeKey;
+      quantity: number;
+      unitPriceUzs: number;
+      paymentMethod: OfflinePaymentMethod;
+      note?: string;
+      archiveIfEmpty: boolean;
+    },
+  ) => {
+    const target = products.find((p) => p.id === productId);
+    if (!target) return;
+
+    const totalSaleUzs = payload.unitPriceUzs * payload.quantity;
+    if (apiBaseUrl !== null) {
+      const res = await sellOfflineAdminProduct(apiBaseUrl, productId, payload, adminKey);
+      setProducts((prev) => prev.map((p) => (p.id === productId ? res.product : p)));
+      setOrders((prev) => [res.order, ...prev]);
+      showToast(
+        t.toasts.offlineSaleRecorded(
+          target.title,
+          payload.size,
+          formatUZS(totalSaleUzs, lang),
+        ),
+      );
+      return;
+    }
+
+    const currentQty = target.ageSizes[payload.size] ?? 0;
+    const nextSizes: Record<AgeSizeKey, number> = {
+      ...target.ageSizes,
+      [payload.size]: Math.max(0, currentQty - payload.quantity),
+    };
+    const nextStatus: ProductStatus =
+      payload.archiveIfEmpty && getTotalStock(nextSizes) === 0 ? 'archived' : target.status;
+
+    setProducts((prev) =>
+      prev.map((p) =>
+        p.id === productId ? { ...p, ageSizes: nextSizes, status: nextStatus } : p,
+      ),
+    );
+
+    const now = new Date();
+    const timestamp = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(
+      now.getDate(),
+    ).padStart(2, '0')} ${String(now.getHours()).padStart(2, '0')}:${String(
+      now.getMinutes(),
+    ).padStart(2, '0')}`;
+
+    const offlineOrder: Order = {
+      id: `OFF-${Math.floor(1000 + Math.random() * 8999)}`,
+      customerName: t.admin.offlineCustomerDefault(payload.note),
+      phone: '—',
+      deliveryMethod: 'pickup',
+      address: t.admin.offlineStoreBadge,
+      paymentProvider: payload.paymentMethod,
+      status: 'paid',
+      totalUzs: totalSaleUzs,
+      discountUzs: Math.max(0, (target.priceUzs - payload.unitPriceUzs) * payload.quantity),
+      createdAt: timestamp,
+      items: [
+        {
+          productId: target.id,
+          title: target.title,
+          size: payload.size,
+          quantity: payload.quantity,
+          priceUzs: payload.unitPriceUzs,
+        },
+      ],
+    };
+
+    setOrders((prev) => [offlineOrder, ...prev]);
+    showToast(
+      t.toasts.offlineSaleRecorded(
+        target.title,
+        payload.size,
+        formatUZS(totalSaleUzs, lang),
+      ),
+    );
+  };
+
   const handleUpdateOrderStatus = async (orderId: string, status: OrderStatus) => {
     const previous = orders.find((o) => o.id === orderId);
     setOrders((prev) =>
@@ -1030,6 +1147,7 @@ export default function App() {
       />
 
       <main className="flex-1">
+        <div key={activeRoute} className="mg-view-enter">
         {activeRoute === 'storefront' && (
           <StorefrontView
             lang={lang}
@@ -1109,6 +1227,7 @@ export default function App() {
               onAddTelegramDraft={handleAddTelegramDraft}
               onDeleteProduct={handleDeleteProduct}
               onCleanupProducts={handleCleanupProducts}
+              onSellOffline={handleSellOfflineProduct}
               onUpdateOrderStatus={(id, status) => {
                 void handleUpdateOrderStatus(id, status);
               }}
@@ -1122,6 +1241,7 @@ export default function App() {
             />
           </Suspense>
         )}
+        </div>
       </main>
 
       <Footer
@@ -1200,7 +1320,7 @@ export default function App() {
         <div
           role="status"
           aria-live="polite"
-          className="fixed bottom-5 right-5 z-[60] max-w-sm"
+          className="fixed bottom-5 right-5 z-[60] max-w-sm mg-toast-enter"
         >
           <div
             className={`px-4 py-3 rounded-xl shadow-lg border text-xs font-semibold flex items-center gap-2 ${

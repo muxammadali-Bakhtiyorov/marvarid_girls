@@ -69,6 +69,12 @@ export function ProductDetailView({
     if (firstAvailable) {
       setSelectedSize(firstAvailable.key);
     }
+    for (const imgUrl of product.images.slice(1, 5)) {
+      if (!imgUrl) continue;
+      const pre = new Image();
+      pre.decoding = 'async';
+      pre.src = imgUrl;
+    }
   }, [product]);
 
   const localized = getLocalizedProductText(product.id, lang, {
@@ -124,9 +130,9 @@ export function ProductDetailView({
                     key={`${product.id}-thumb-${idx}`}
                     type="button"
                     onClick={() => setActiveImageIdx(idx)}
-                    className={`w-20 aspect-[3/4] rounded-xl overflow-hidden border-2 transition-all cursor-pointer ${
+                    className={`w-20 aspect-[3/4] rounded-xl overflow-hidden border-2 transition-all duration-150 active:scale-95 cursor-pointer ${
                       activeImageIdx === idx
-                        ? 'border-rose-600'
+                        ? 'border-rose-600 scale-[1.02]'
                         : 'border-zinc-200 opacity-70 hover:opacity-100'
                     }`}
                   >
@@ -206,7 +212,7 @@ export function ProductDetailView({
                       key={spec.key}
                       type="button"
                       onClick={() => setSelectedSize(spec.key)}
-                      className={`p-3.5 rounded-xl border text-left transition-all cursor-pointer ${
+                      className={`p-3.5 rounded-xl border text-left transition-all duration-150 active:scale-[0.98] cursor-pointer ${
                         isSelected
                           ? 'border-rose-600 bg-rose-50/50 ring-1 ring-rose-600'
                           : available
@@ -261,9 +267,9 @@ export function ProductDetailView({
                 type="button"
                 disabled={currentStock <= 0}
                 onClick={() => onAddToBag(product.id, selectedSize)}
-                className={`w-full py-3.5 px-6 min-h-[48px] rounded-xl font-semibold text-sm inline-flex items-center justify-center gap-2 transition-colors duration-150 ${
+                className={`w-full py-3.5 px-6 min-h-[48px] rounded-xl font-semibold text-sm inline-flex items-center justify-center gap-2 transition-all duration-150 ${
                   currentStock > 0
-                    ? 'bg-rose-600 hover:bg-rose-700 text-white cursor-pointer'
+                    ? 'bg-rose-600 hover:bg-rose-700 text-white active:scale-[0.98] cursor-pointer'
                     : 'bg-zinc-200 text-zinc-500 cursor-not-allowed'
                 }`}
               >
@@ -279,7 +285,7 @@ export function ProductDetailView({
                 <button
                   type="button"
                   onClick={() => onAskAi(product)}
-                  className="w-full py-2.5 px-4 rounded-xl border border-zinc-200 hover:border-rose-400 hover:text-rose-600 text-zinc-800 text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                  className="w-full py-2.5 px-4 rounded-xl border border-zinc-200 hover:border-rose-400 hover:text-rose-600 text-zinc-800 text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-2 transition-all duration-150 active:scale-[0.98] cursor-pointer"
                 >
                   <Sparkles className="w-4 h-4 text-rose-600 shrink-0" />
                   <span>{t.assistant.askAboutProductBtn}</span>
@@ -389,9 +395,9 @@ export function ProductDetailView({
           type="button"
           disabled={currentStock <= 0}
           onClick={() => onAddToBag(product.id, selectedSize)}
-          className={`px-5 py-2.5 min-h-[42px] rounded-lg text-sm font-semibold whitespace-nowrap shrink-0 transition-colors ${
+          className={`px-5 py-2.5 min-h-[42px] rounded-lg text-sm font-semibold whitespace-nowrap shrink-0 transition-all duration-150 ${
             currentStock > 0
-              ? 'bg-rose-600 text-white hover:bg-rose-700 cursor-pointer'
+              ? 'bg-rose-600 text-white hover:bg-rose-700 active:scale-[0.97] cursor-pointer'
               : 'bg-zinc-200 text-zinc-500 cursor-not-allowed'
           }`}
         >

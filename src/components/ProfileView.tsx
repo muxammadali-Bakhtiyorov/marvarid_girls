@@ -15,7 +15,8 @@ import {
 } from 'lucide-react';
 import { getLocalizedProductText, TRANSLATIONS, type Language } from '../i18n/translations';
 import type { AuthUserProfile, Order, OrderStatus } from '../types/store';
-import { formatUZS, STORE_GOOGLE_MAPS_URL } from '../utils/format';
+import { formatUZS, splitAddressAndMapsUrl, STORE_GOOGLE_MAPS_URL } from '../utils/format';
+import { LocationPickerModal } from './LocationPickerModal';
 
 interface ProfileViewProps {
   lang: Language;
@@ -86,6 +87,7 @@ export function ProfileView({
   const [phone, setPhone] = useState(user?.phone || '+998 ');
   const [defaultAddress, setDefaultAddress] = useState(user?.defaultAddress ?? '');
   const [isSaving, setIsSaving] = useState(false);
+  const [isMapPickerOpen, setIsMapPickerOpen] = useState(false);
   const [confirmCancelId, setConfirmCancelId] = useState<string | null>(null);
   const [cancellingId, setCancellingId] = useState<string | null>(null);
 
@@ -272,13 +274,29 @@ export function ProfileView({
                 />
               </div>
 
-              <div>
+              <div className="space-y-2">
                 <label
                   htmlFor="profile-address"
-                  className="block text-xs font-semibold text-zinc-700 mb-1"
+                  className="block text-xs font-semibold text-zinc-700"
                 >
                   {t.profile.addressLabel}
                 </label>
+                <button
+                  type="button"
+                  onClick={() => setIsMapPickerOpen(true)}
+                  className={`w-full py-2 px-3 rounded-xl border text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-all active:scale-[0.99] cursor-pointer ${
+                    splitAddressAndMapsUrl(defaultAddress).mapsUrl
+                      ? 'border-emerald-300 bg-emerald-50/70 text-emerald-800 hover:bg-emerald-50'
+                      : 'border-rose-200 bg-rose-50/50 text-rose-700 hover:bg-rose-50 hover:border-rose-300'
+                  }`}
+                >
+                  <MapPin className="w-3.5 h-3.5 shrink-0" />
+                  <span>
+                    {splitAddressAndMapsUrl(defaultAddress).mapsUrl
+                      ? t.mapPicker.pinAttachedBadge
+                      : t.mapPicker.pickOnMapBtn}
+                  </span>
+                </button>
                 <input
                   id="profile-address"
                   type="text"
@@ -416,9 +434,23 @@ export function ProfileView({
                               <span>{order.address}</span>
                               <ExternalLink className="w-3 h-3" />
                             </a>
-                          ) : (
-                            <span>{order.address}</span>
-                          )}
+                          ) : (() => {
+                            const parsedAddr = splitAddressAndMapsUrl(order.address);
+                            return parsedAddr.mapsUrl ? (
+                              <a
+                                href={parsedAddr.mapsUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1 text-rose-600 hover:text-rose-700 font-medium"
+                              >
+                                <MapPin className="w-3.5 h-3.5 shrink-0" />
+                                <span>{parsedAddr.displayAddress}</span>
+                                <ExternalLink className="w-3 h-3 shrink-0" />
+                              </a>
+                            ) : (
+                              <span>{order.address}</span>
+                            );
+                          })()}
                         </div>
                       </div>
 
@@ -476,6 +508,14 @@ export function ProfileView({
           </div>
         </div>
       </div>
+
+      <LocationPickerModal
+        lang={lang}
+        isOpen={isMapPickerOpen}
+        initialAddress={defaultAddress}
+        onConfirm={(formatted) => setDefaultAddress(formatted)}
+        onClose={() => setIsMapPickerOpen(false)}
+      />
     </div>
   );
 }

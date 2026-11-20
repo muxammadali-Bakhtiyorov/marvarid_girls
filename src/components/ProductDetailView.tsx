@@ -6,12 +6,20 @@ import {
   XCircle,
   Ruler,
   ShoppingBag,
+  Sparkles,
   Truck,
+  MapPin,
+  ExternalLink,
 } from 'lucide-react';
 import { AGE_SIZE_SPECS } from '../data/initialStoreData';
 import { getLocalizedProductText, TRANSLATIONS, type Language } from '../i18n/translations';
 import type { AgeSizeKey, Product, ProductCategory } from '../types/store';
-import { formatUZS, normalizeCategoryKey } from '../utils/format';
+import {
+  formatUZS,
+  normalizeCategoryKey,
+  STORE_GOOGLE_MAPS_URL,
+  STORE_YANDEX_MAPS_URL,
+} from '../utils/format';
 import { SafeImage } from './SafeImage';
 
 interface ProductDetailViewProps {
@@ -22,6 +30,7 @@ interface ProductDetailViewProps {
   onAddToBag: (productId: string, size: AgeSizeKey) => void;
   onOpenSizeGuide: () => void;
   onSelectProduct: (productId: string) => void;
+  onAskAi?: (product: Product) => void;
 }
 
 export function ProductDetailView({
@@ -32,6 +41,7 @@ export function ProductDetailView({
   onAddToBag,
   onOpenSizeGuide,
   onSelectProduct,
+  onAskAi,
 }: ProductDetailViewProps) {
   const t = TRANSLATIONS[lang];
   const [activeImageIdx, setActiveImageIdx] = useState(0);
@@ -246,23 +256,36 @@ export function ProductDetailView({
             </div>
 
             {/* Primary Add to Bag Button */}
-            <button
-              type="button"
-              disabled={currentStock <= 0}
-              onClick={() => onAddToBag(product.id, selectedSize)}
-              className={`w-full py-3.5 px-6 min-h-[48px] rounded-xl font-semibold text-sm inline-flex items-center justify-center gap-2 transition-colors duration-150 ${
-                currentStock > 0
-                  ? 'bg-rose-600 hover:bg-rose-700 text-white cursor-pointer'
-                  : 'bg-zinc-200 text-zinc-500 cursor-not-allowed'
-              }`}
-            >
-              <ShoppingBag className="w-4 h-4" />
-              <span className="tabular-nums">
-                {currentStock > 0
-                  ? t.pdp.addToBagWithPrice(formatUZS(product.priceUzs, lang))
-                  : t.pdp.sizeOutOfStock}
-              </span>
-            </button>
+            <div className="space-y-2.5">
+              <button
+                type="button"
+                disabled={currentStock <= 0}
+                onClick={() => onAddToBag(product.id, selectedSize)}
+                className={`w-full py-3.5 px-6 min-h-[48px] rounded-xl font-semibold text-sm inline-flex items-center justify-center gap-2 transition-colors duration-150 ${
+                  currentStock > 0
+                    ? 'bg-rose-600 hover:bg-rose-700 text-white cursor-pointer'
+                    : 'bg-zinc-200 text-zinc-500 cursor-not-allowed'
+                }`}
+              >
+                <ShoppingBag className="w-4 h-4" />
+                <span className="tabular-nums">
+                  {currentStock > 0
+                    ? t.pdp.addToBagWithPrice(formatUZS(product.priceUzs, lang))
+                    : t.pdp.sizeOutOfStock}
+                </span>
+              </button>
+
+              {onAskAi && (
+                <button
+                  type="button"
+                  onClick={() => onAskAi(product)}
+                  className="w-full py-2.5 px-4 rounded-xl border border-zinc-200 hover:border-rose-400 hover:text-rose-600 text-zinc-800 text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                >
+                  <Sparkles className="w-4 h-4 text-rose-600 shrink-0" />
+                  <span>{t.assistant.askAboutProductBtn}</span>
+                </button>
+              )}
+            </div>
 
             {/* Fabric, Care & Delivery */}
             <div className="pt-6 border-t border-zinc-200 space-y-4 text-sm">
@@ -272,7 +295,7 @@ export function ProductDetailView({
                 <p className="text-zinc-500 text-xs">{localized.care}</p>
               </div>
 
-              <div className="pt-4 border-t border-zinc-100 space-y-1">
+              <div className="pt-4 border-t border-zinc-100 space-y-2">
                 <h2 className="font-semibold text-zinc-950 inline-flex items-center gap-1.5">
                   <Truck className="w-4 h-4 text-rose-600" />
                   <span>{t.pdp.deliveryPickupTitle}</span>
@@ -280,6 +303,28 @@ export function ProductDetailView({
                 <p className="text-zinc-600 text-xs leading-relaxed">
                   {t.pdp.deliveryPickupDesc}
                 </p>
+                <div className="flex flex-wrap items-center gap-3 text-xs font-semibold pt-0.5">
+                  <a
+                    href={STORE_GOOGLE_MAPS_URL}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 text-rose-600 hover:text-rose-700"
+                  >
+                    <MapPin className="w-3.5 h-3.5 shrink-0" />
+                    <span>{t.location.googleMaps}</span>
+                    <ExternalLink className="w-3 h-3" />
+                  </a>
+                  <span className="text-zinc-300" aria-hidden="true">·</span>
+                  <a
+                    href={STORE_YANDEX_MAPS_URL}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 text-zinc-700 hover:text-rose-600"
+                  >
+                    <span>{t.location.yandexMaps}</span>
+                    <ExternalLink className="w-3 h-3" />
+                  </a>
+                </div>
               </div>
             </div>
           </div>

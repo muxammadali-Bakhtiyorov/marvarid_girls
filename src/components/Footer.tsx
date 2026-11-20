@@ -1,12 +1,17 @@
+import { ExternalLink, MapPin } from 'lucide-react';
 import { TRANSLATIONS, type Language } from '../i18n/translations';
 import type { AgeSizeKey, CategoryFilter } from '../types/store';
+import { STORE_GOOGLE_MAPS_URL, STORE_YANDEX_MAPS_URL } from '../utils/format';
 import { PaymentLogoStrip } from './PaymentBadges';
 
 interface FooterProps {
   lang: Language;
+  isAdmin?: boolean;
   onSelectAge: (age: AgeSizeKey) => void;
   onSelectCategory: (cat: CategoryFilter) => void;
   onOpenSizeGuide: () => void;
+  onOpenProfile?: () => void;
+  onOpenAssistant?: () => void;
   onOpenAdmin: () => void;
 }
 
@@ -14,9 +19,12 @@ const AGE_KEYS: AgeSizeKey[] = ['8-9y', '10-11y', '12-13y', '14-16y'];
 
 export function Footer({
   lang,
+  isAdmin = false,
   onSelectAge,
   onSelectCategory,
   onOpenSizeGuide,
+  onOpenProfile,
+  onOpenAssistant,
   onOpenAdmin,
 }: FooterProps) {
   const t = TRANSLATIONS[lang];
@@ -106,16 +114,73 @@ export function Footer({
                   {t.footer.sizeGuideLink}
                 </button>
               </li>
-              <li>
-                <button
-                  type="button"
-                  onClick={onOpenAdmin}
-                  className="hover:text-rose-600 transition-colors cursor-pointer"
+              {onOpenProfile && (
+                <li>
+                  <button
+                    type="button"
+                    onClick={onOpenProfile}
+                    className="hover:text-rose-600 transition-colors cursor-pointer"
+                  >
+                    {t.profile.title}
+                  </button>
+                </li>
+              )}
+              {onOpenAssistant && (
+                <li>
+                  <button
+                    type="button"
+                    onClick={onOpenAssistant}
+                    className="hover:text-rose-600 transition-colors cursor-pointer"
+                  >
+                    {t.assistant.needHelpBtn}
+                  </button>
+                </li>
+              )}
+              {isAdmin && (
+                <li>
+                  <button
+                    type="button"
+                    onClick={onOpenAdmin}
+                    className="hover:text-rose-600 transition-colors cursor-pointer"
+                  >
+                    {t.footer.adminLink}
+                  </button>
+                </li>
+              )}
+              <li className="pt-0.5 space-y-1">
+                <a
+                  href={STORE_GOOGLE_MAPS_URL}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-start gap-1.5 text-zinc-700 hover:text-rose-600 transition-colors font-medium"
                 >
-                  {t.footer.adminLink}
-                </button>
+                  <MapPin className="w-3.5 h-3.5 text-rose-600 shrink-0 mt-0.5" />
+                  <span className="underline underline-offset-2 decoration-zinc-300 hover:decoration-rose-500">
+                    {t.footer.storeLocation}
+                  </span>
+                </a>
+                <div className="flex items-center gap-2.5 pl-5 text-[11px] font-semibold">
+                  <a
+                    href={STORE_GOOGLE_MAPS_URL}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 text-rose-600 hover:text-rose-700"
+                  >
+                    <span>{t.location.googleMaps}</span>
+                    <ExternalLink className="w-2.5 h-2.5" />
+                  </a>
+                  <span className="text-zinc-300" aria-hidden="true">·</span>
+                  <a
+                    href={STORE_YANDEX_MAPS_URL}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 text-zinc-600 hover:text-rose-600"
+                  >
+                    <span>{t.location.yandexMaps}</span>
+                    <ExternalLink className="w-2.5 h-2.5" />
+                  </a>
+                </div>
               </li>
-              <li className="text-zinc-500">{t.footer.storeLocation}</li>
             </ul>
           </div>
         </div>

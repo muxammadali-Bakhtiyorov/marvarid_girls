@@ -1,6 +1,12 @@
 import type { Language } from '../i18n/translations';
 import type { AgeSizeKey, CategoryFilter, ProductCategory } from '../types/store';
 
+export const STORE_GOOGLE_MAPS_URL =
+  'https://www.google.com/maps?q=41.347091,69.199376&ll=41.347091,69.199376&z=16';
+
+export const STORE_YANDEX_MAPS_URL =
+  'https://yandex.uz/maps/?pt=69.199376,41.347091&z=16&l=map';
+
 export function formatUZS(amount: number, lang: Language = 'ru'): string {
   const rounded = Math.round(amount);
   const formatted = rounded.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ' ');

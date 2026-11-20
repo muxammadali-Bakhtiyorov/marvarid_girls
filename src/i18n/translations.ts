@@ -21,6 +21,9 @@ export interface TranslationBundle {
     closeMenu: string;
     language: string;
     categoriesHeading: string;
+    profile: string;
+    signIn: string;
+    assistant: string;
   };
   hero: {
     kickerLeft: string;
@@ -144,6 +147,11 @@ export interface TranslationBundle {
       Uzum: string;
     };
     submittingOrder: string;
+    nameRequiredError: string;
+    phoneRequiredError: string;
+    addressRequiredError: string;
+    signInToCheckoutTitle: string;
+    signInToCheckoutDesc: string;
   };
   admin: {
     kicker: string;
@@ -182,6 +190,8 @@ export interface TranslationBundle {
     orderPending: string;
     orderPaid: string;
     orderShipped: string;
+    orderCancelled: string;
+    cancelOrderBtn: string;
     colOrderId: string;
     colCustomerDelivery: string;
     colItems: string;
@@ -249,6 +259,64 @@ export interface TranslationBundle {
     productDeleted: (imagesCount: number) => string;
     cleanupDeleted: (productsCount: number, imagesCount: number) => string;
   };
+  location: {
+    openOnMap: string;
+    googleMaps: string;
+    yandexMaps: string;
+  };
+  auth: {
+    continueWithGoogle: string;
+    signingIn: string;
+    signOut: string;
+    telegramConnected: string;
+    adminBadge: string;
+    signInFailed: string;
+    adminRestrictedTitle: string;
+    adminRestrictedDesc: string;
+  };
+  profile: {
+    kicker: string;
+    title: string;
+    subtitle: string;
+    signInPromptTitle: string;
+    signInPromptDesc: string;
+    contactTitle: string;
+    contactDesc: string;
+    fullNameLabel: string;
+    phoneLabel: string;
+    addressLabel: string;
+    saveProfileBtn: string;
+    savingProfileBtn: string;
+    profileSaved: string;
+    ordersTitle: string;
+    noOrdersYet: string;
+    browseStore: string;
+    cancelUnpaidBtn: string;
+    confirmCancelBtn: string;
+    cancellingBtn: string;
+    keepOrderBtn: string;
+    orderCancelledToast: (id: string) => string;
+    statusLabels: Record<'pending' | 'processing' | 'paid' | 'shipped' | 'cancelled' | 'refunded', string>;
+    trackHint: string;
+  };
+  assistant: {
+    title: string;
+    subtitle: string;
+    askAboutProductBtn: string;
+    needHelpBtn: string;
+    modeProduct: string;
+    modeTroubleshoot: string;
+    placeholder: string;
+    sendBtn: string;
+    thinking: string;
+    welcomeMessage: string;
+    productContextLabel: (title: string) => string;
+    clearContext: string;
+    quickQuestionsProduct: string[];
+    quickQuestionsTroubleshoot: string[];
+    openTelegramBot: string;
+    unavailableError: string;
+  };
   products: Record<string, ProductTranslation>;
   promoDescriptions: Record<string, string>;
 }
@@ -268,6 +336,9 @@ export const TRANSLATIONS: Record<Language, TranslationBundle> = {
       closeMenu: 'Закрыть меню',
       language: 'Язык',
       categoriesHeading: 'Разделы каталога',
+      profile: 'Профиль',
+      signIn: 'Войти',
+      assistant: 'AI Помощник',
     },
     hero: {
       kickerLeft: 'Возраст 8–16 лет',
@@ -409,6 +480,12 @@ export const TRANSLATIONS: Record<Language, TranslationBundle> = {
         Uzum: 'Uzum Bank',
       },
       submittingOrder: 'Оформляем заказ...',
+      nameRequiredError: 'Укажите ваше имя и фамилию (минимум 2 символа).',
+      phoneRequiredError: 'Введите корректный номер телефона (например, +998 90 123 45 67).',
+      addressRequiredError: 'Укажите адрес для Яндекс Доставки.',
+      signInToCheckoutTitle: 'Войдите, чтобы оформить заказ',
+      signInToCheckoutDesc:
+        'Каталог доступен всем без входа. Авторизация нужна для сохранения и отслеживания ваших заказов.',
     },
     admin: {
       kicker: 'Панель управления · Операции магазина',
@@ -447,6 +524,8 @@ export const TRANSLATIONS: Record<Language, TranslationBundle> = {
       orderPending: 'Ожидает',
       orderPaid: 'Оплачен',
       orderShipped: 'Отправлен',
+      orderCancelled: 'Отменён',
+      cancelOrderBtn: 'Отменить',
       colOrderId: 'Заказ',
       colCustomerDelivery: 'Покупатель и доставка',
       colItems: 'Состав заказа',
@@ -518,6 +597,81 @@ export const TRANSLATIONS: Record<Language, TranslationBundle> = {
           : 'Товар полностью удалён',
       cleanupDeleted: (productsCount, imagesCount) =>
         `Удалено товаров: ${productsCount}, очищено фото в R2: ${imagesCount}`,
+    },
+    location: {
+      openOnMap: 'Открыть на карте',
+      googleMaps: 'Google Карты',
+      yandexMaps: 'Яндекс Карты',
+    },
+    auth: {
+      continueWithGoogle: 'Войти через Google',
+      signingIn: 'Выполняется вход...',
+      signOut: 'Выйти',
+      telegramConnected: 'Аккаунт Telegram',
+      adminBadge: 'Администратор',
+      signInFailed: 'Не удалось выполнить вход через Google. Попробуйте ещё раз.',
+      adminRestrictedTitle: 'Доступ ограничен',
+      adminRestrictedDesc:
+        'Панель управления доступна только администраторам магазина. Войдите через Google-аккаунт администратора или используйте ключ доступа.',
+    },
+    profile: {
+      kicker: 'Личный кабинет · Marvarid Girls',
+      title: 'Мой профиль и заказы',
+      subtitle: 'Отслеживайте статус оплаты и доставки, управляйте контактами и отменяйте неоплаченные заказы.',
+      signInPromptTitle: 'Войдите через Google',
+      signInPromptDesc: 'Отслеживайте свои заказы, сохраняйте адрес доставки и быстро оформляйте покупки.',
+      contactTitle: 'Данные для доставки',
+      contactDesc: 'Подставляются автоматически при оформлении заказа.',
+      fullNameLabel: 'Имя и фамилия',
+      phoneLabel: 'Номер телефона (+998)',
+      addressLabel: 'Адрес по умолчанию',
+      saveProfileBtn: 'Сохранить контакты',
+      savingProfileBtn: 'Сохраняем...',
+      profileSaved: 'Контакты сохранены',
+      ordersTitle: 'Мои заказы',
+      noOrdersYet: 'У вас пока нет оформленных заказов.',
+      browseStore: 'Перейти в каталог',
+      cancelUnpaidBtn: 'Отменить заказ',
+      confirmCancelBtn: 'Точно отменить?',
+      cancellingBtn: 'Отменяем...',
+      keepOrderBtn: 'Назад',
+      orderCancelledToast: (id) => `Заказ #${id} отменён, товары возвращены на склад`,
+      statusLabels: {
+        pending: 'Ожидает оплаты',
+        processing: 'В обработке',
+        paid: 'Оплачен',
+        shipped: 'Отправлен',
+        cancelled: 'Отменён',
+        refunded: 'Возврат',
+      },
+      trackHint: 'Статус обновляется автоматически после оплаты через Payme, Click или Uzum.',
+    },
+    assistant: {
+      title: 'AI-консультант и поддержка',
+      subtitle: 'Помогу выбрать размер, расскажу о ткани и наличии или решу вопрос по заказу и оплате.',
+      askAboutProductBtn: 'Спросить AI об этом товаре',
+      needHelpBtn: 'Нужна помощь / вопрос AI',
+      modeProduct: 'О товаре и размерах',
+      modeTroubleshoot: 'Помощь и заказы',
+      placeholder: 'Напишите вопрос (например: подойдёт ли на рост 145 см?)...',
+      sendBtn: 'Отправить',
+      thinking: 'AI печатает ответ...',
+      welcomeMessage:
+        'Здравствуйте! Я помощник Marvarid Girls. Спросите меня о размерах, ценах, наличии, доставке Яндексом, самовывозе или оплате через Payme / Click / Uzum.',
+      productContextLabel: (title) => `Товар: ${title}`,
+      clearContext: 'Сбросить товар',
+      quickQuestionsProduct: [
+        'Какой размер подойдёт на рост 145 см?',
+        'Из какой ткани модель и как стирать?',
+        'Какие размеры сейчас есть в наличии?',
+      ],
+      quickQuestionsTroubleshoot: [
+        'Как отменить неоплаченный заказ?',
+        'Не прошла оплата Payme / Click — что делать?',
+        'Где находится самовывоз и сколько стоит Яндекс Доставка?',
+      ],
+      openTelegramBot: 'Открыть чат в Telegram-боте',
+      unavailableError: 'AI-помощник временно недоступен. Попробуйте чуть позже.',
     },
     products: {
       'prod-101': {
@@ -597,6 +751,9 @@ export const TRANSLATIONS: Record<Language, TranslationBundle> = {
       closeMenu: 'Menyuni yopish',
       language: 'Til',
       categoriesHeading: 'Katalog bo‘limlari',
+      profile: 'Profil',
+      signIn: 'Kirish',
+      assistant: 'AI Yordamchi',
     },
     hero: {
       kickerLeft: '8–16 yoshli qizlar uchun',
@@ -737,6 +894,12 @@ export const TRANSLATIONS: Record<Language, TranslationBundle> = {
         Uzum: 'Uzum Bank',
       },
       submittingOrder: 'Buyurtma yuborilmoqda...',
+      nameRequiredError: 'Ism va familiyangizni kiriting (kamida 2 harf).',
+      phoneRequiredError: 'To‘g‘ri telefon raqamini kiriting (masalan, +998 90 123 45 67).',
+      addressRequiredError: 'Yandex yetkazib berish manzilini kiriting.',
+      signInToCheckoutTitle: 'Buyurtma berish uchun tizimga kiring',
+      signInToCheckoutDesc:
+        'Katalogni kirishsiz ko‘rish mumkin. Buyurtmalarni saqlash va kuzatish uchun Google orqali kiring.',
     },
     admin: {
       kicker: 'Admin panel · Do‘kon boshqaruvi',
@@ -775,6 +938,8 @@ export const TRANSLATIONS: Record<Language, TranslationBundle> = {
       orderPending: 'Kutilmoqda',
       orderPaid: 'To‘langan',
       orderShipped: 'Jo‘natilgan',
+      orderCancelled: 'Bekor qilingan',
+      cancelOrderBtn: 'Bekor qilish',
       colOrderId: 'Buyurtma',
       colCustomerDelivery: 'Mijoz va manzil',
       colItems: 'Tarkibi',
@@ -846,6 +1011,81 @@ export const TRANSLATIONS: Record<Language, TranslationBundle> = {
           : 'Mahsulot butunlay o‘chirildi',
       cleanupDeleted: (productsCount, imagesCount) =>
         `O‘chirildi: ${productsCount} ta mahsulot, ${imagesCount} ta R2 rasm`,
+    },
+    location: {
+      openOnMap: 'Xaritada ochish',
+      googleMaps: 'Google Maps',
+      yandexMaps: 'Yandex Xarita',
+    },
+    auth: {
+      continueWithGoogle: 'Google orqali kirish',
+      signingIn: 'Kirilmoqda...',
+      signOut: 'Chiqish',
+      telegramConnected: 'Telegram akkaunt',
+      adminBadge: 'Admin',
+      signInFailed: 'Google orqali kirib bo‘lmadi. Qaytadan urinib ko‘ring.',
+      adminRestrictedTitle: 'Kirish cheklangan',
+      adminRestrictedDesc:
+        'Boshqaruv paneli faqat do‘kon adminlari uchun. Admin Google akkaunti bilan kiring yoki kalitni kiriting.',
+    },
+    profile: {
+      kicker: 'Shaxsiy kabinet · Marvarid Girls',
+      title: 'Mening profilim va buyurtmalar',
+      subtitle: 'To‘lov va yetkazib berish holatini kuzating hamda to‘lanmagan buyurtmalarni bekor qiling.',
+      signInPromptTitle: 'Google orqali kiring',
+      signInPromptDesc: 'Buyurtmalaringizni kuzatish va tez buyurtma berish uchun tizimga kiring.',
+      contactTitle: 'Yetkazib berish ma’lumotlari',
+      contactDesc: 'Keyingi buyurtmalarda avtomatik to‘ldiriladi.',
+      fullNameLabel: 'Ism va familiya',
+      phoneLabel: 'Telefon raqam (+998)',
+      addressLabel: 'Doimiy manzil',
+      saveProfileBtn: 'Saqlash',
+      savingProfileBtn: 'Saqlanmoqda...',
+      profileSaved: 'Ma’lumotlar saqlandi',
+      ordersTitle: 'Mening buyurtmalarim',
+      noOrdersYet: 'Hozircha buyurtmalaringiz yo‘q.',
+      browseStore: 'Katalogga o‘tish',
+      cancelUnpaidBtn: 'Buyurtmani bekor qilish',
+      confirmCancelBtn: 'Aniq bekor qilinsinmi?',
+      cancellingBtn: 'Bekor qilinmoqda...',
+      keepOrderBtn: 'Orqaga',
+      orderCancelledToast: (id) => `Buyurtma #${id} bekor qilindi`,
+      statusLabels: {
+        pending: 'To‘lov kutilmoqda',
+        processing: 'Jarayonda',
+        paid: 'To‘langan',
+        shipped: 'Jo‘natilgan',
+        cancelled: 'Bekor qilingan',
+        refunded: 'Qaytarilgan',
+      },
+      trackHint: 'Payme, Click yoki Uzum orqali to‘lovdan so‘ng holat avtomatik yangilanadi.',
+    },
+    assistant: {
+      title: 'AI maslahatchi va yordam',
+      subtitle: 'O‘lcham tanlash, mato, qoldiq va buyurtma muammolari bo‘yicha yordam beraman.',
+      askAboutProductBtn: 'AI dan mahsulot haqida so‘rash',
+      needHelpBtn: 'Yordam / AI savol',
+      modeProduct: 'Mahsulot va o‘lcham',
+      modeTroubleshoot: 'Yordam va buyurtmalar',
+      placeholder: 'Savolingizni yozing (masalan: 145 sm bo‘yga qaysi o‘lcham?)...',
+      sendBtn: 'Yuborish',
+      thinking: 'AI javob yozmoqda...',
+      welcomeMessage:
+        'Assalomu alaykum! Men Marvarid Girls yordamchisiman. O‘lchamlar, narxlar, Yandex yetkazib berish, olib ketish yoki Payme/Click/Uzum to‘lovlari haqida so‘rashingiz mumkin.',
+      productContextLabel: (title) => `Mahsulot: ${title}`,
+      clearContext: 'Tozalash',
+      quickQuestionsProduct: [
+        '145 sm bo‘yga qaysi o‘lcham mos keladi?',
+        'Matosi nima va qanday yuviladi?',
+        'Hozir qaysi o‘lchamlar sotuvda bor?',
+      ],
+      quickQuestionsTroubleshoot: [
+        'To‘lanmagan buyurtmani qanday bekor qilaman?',
+        'Payme / Click to‘lovi o‘tmasa nima qilish kerak?',
+        'Olib ketish manzili qayerda joylashgan?',
+      ],
+      openTelegramBot: 'Telegram botda yozish',
+      unavailableError: 'AI yordamchi vaqtincha mavjud emas. Birozdan so‘ng urinib ko‘ring.',
     },
     products: {
       'prod-101': {
@@ -925,6 +1165,9 @@ export const TRANSLATIONS: Record<Language, TranslationBundle> = {
       closeMenu: 'Close menu',
       language: 'Language',
       categoriesHeading: 'Catalog Sections',
+      profile: 'Profile',
+      signIn: 'Sign In',
+      assistant: 'AI Help',
     },
     hero: {
       kickerLeft: 'Ages 8 to 16',
@@ -1065,6 +1308,12 @@ export const TRANSLATIONS: Record<Language, TranslationBundle> = {
         Uzum: 'Uzum Bank',
       },
       submittingOrder: 'Placing order...',
+      nameRequiredError: 'Please enter your full name (at least 2 characters).',
+      phoneRequiredError: 'Please enter a valid phone number (e.g. +998 90 123 45 67).',
+      addressRequiredError: 'Please enter your Yandex delivery address.',
+      signInToCheckoutTitle: 'Sign in to complete your purchase',
+      signInToCheckoutDesc:
+        'Browsing the catalog is free without an account. Sign in with Google so you can track and manage your orders.',
     },
     admin: {
       kicker: 'Admin Workspace · Store Operations',
@@ -1103,6 +1352,8 @@ export const TRANSLATIONS: Record<Language, TranslationBundle> = {
       orderPending: 'Pending',
       orderPaid: 'Paid',
       orderShipped: 'Shipped',
+      orderCancelled: 'Cancelled',
+      cancelOrderBtn: 'Cancel',
       colOrderId: 'Order ID',
       colCustomerDelivery: 'Customer & Delivery',
       colItems: 'Items',
@@ -1174,6 +1425,81 @@ export const TRANSLATIONS: Record<Language, TranslationBundle> = {
           : 'Product permanently deleted',
       cleanupDeleted: (productsCount, imagesCount) =>
         `Deleted ${productsCount} product(s) & freed ${imagesCount} R2 photo(s)`,
+    },
+    location: {
+      openOnMap: 'Open on map',
+      googleMaps: 'Google Maps',
+      yandexMaps: 'Yandex Maps',
+    },
+    auth: {
+      continueWithGoogle: 'Continue with Google',
+      signingIn: 'Signing in...',
+      signOut: 'Sign Out',
+      telegramConnected: 'Telegram Account',
+      adminBadge: 'Admin',
+      signInFailed: 'Google sign-in could not be completed. Please try again.',
+      adminRestrictedTitle: 'Admin Access Required',
+      adminRestrictedDesc:
+        'The store operations panel is restricted to authorized store admins. Sign in with an admin Google account or enter the access key.',
+    },
+    profile: {
+      kicker: 'Customer Account · Marvarid Girls',
+      title: 'My Profile & Orders',
+      subtitle: 'Track payment and delivery status, save checkout details, and cancel unpaid orders.',
+      signInPromptTitle: 'Sign in with Google',
+      signInPromptDesc: 'Track your orders, save delivery details, and check out faster.',
+      contactTitle: 'Saved Delivery Details',
+      contactDesc: 'Pre-filled automatically when checking out.',
+      fullNameLabel: 'Full Name',
+      phoneLabel: 'Phone Number (+998)',
+      addressLabel: 'Default Delivery Address',
+      saveProfileBtn: 'Save Contact Details',
+      savingProfileBtn: 'Saving...',
+      profileSaved: 'Profile saved',
+      ordersTitle: 'My Orders',
+      noOrdersYet: 'You have not placed any orders yet.',
+      browseStore: 'Browse Outfits',
+      cancelUnpaidBtn: 'Cancel Unpaid Order',
+      confirmCancelBtn: 'Confirm Cancel?',
+      cancellingBtn: 'Cancelling...',
+      keepOrderBtn: 'Keep Order',
+      orderCancelledToast: (id) => `Order #${id} cancelled and stock restored`,
+      statusLabels: {
+        pending: 'Awaiting Payment',
+        processing: 'Processing',
+        paid: 'Paid',
+        shipped: 'Shipped',
+        cancelled: 'Cancelled',
+        refunded: 'Refunded',
+      },
+      trackHint: 'Status updates automatically once Payme, Click, or Uzum payment settles.',
+    },
+    assistant: {
+      title: 'AI Product & Support Assistant',
+      subtitle: 'Ask about sizing, fabric, live stock, or get troubleshooting help for orders and payments.',
+      askAboutProductBtn: 'Ask AI about this outfit',
+      needHelpBtn: 'Help / Ask AI',
+      modeProduct: 'Product & Sizing',
+      modeTroubleshoot: 'Order Troubleshooting',
+      placeholder: 'Ask a question (e.g., What size fits 145 cm height?)...',
+      sendBtn: 'Send',
+      thinking: 'Thinking...',
+      welcomeMessage:
+        'Hello! I am the Marvarid Girls assistant. Ask me about age sizing, fabric & care, live stock, Yandex delivery, pickup location, or Payme/Click/Uzum payment help.',
+      productContextLabel: (title) => `Product: ${title}`,
+      clearContext: 'Clear product',
+      quickQuestionsProduct: [
+        'Which age size fits 145 cm height?',
+        'What is the fabric and washing care?',
+        'Which sizes are currently in stock?',
+      ],
+      quickQuestionsTroubleshoot: [
+        'How do I cancel an unpaid order?',
+        'My Payme / Click payment is still pending — what should I do?',
+        'Where is the store pickup point and how does Yandex Delivery work?',
+      ],
+      openTelegramBot: 'Chat in Telegram Bot',
+      unavailableError: 'AI assistant is currently unavailable. Please try again shortly.',
     },
     products: {
       'prod-101': {

@@ -1,18 +1,21 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import {
   CheckCircle2,
   ExternalLink,
+  LogIn,
   MapPin,
   Minus,
   Plus,
   RefreshCw,
   ShoppingBag,
+  Sparkles,
   Trash2,
   X,
 } from 'lucide-react';
 import { getLocalizedProductText, TRANSLATIONS, type Language } from '../i18n/translations';
 import type {
   AgeSizeKey,
+  AuthUserProfile,
   CartItem,
   DeliveryMethod,
   Order,
@@ -20,7 +23,11 @@ import type {
   Product,
   PromoCode,
 } from '../types/store';
-import { formatUZS } from '../utils/format';
+import {
+  formatUZS,
+  STORE_GOOGLE_MAPS_URL,
+  STORE_YANDEX_MAPS_URL,
+} from '../utils/format';
 import { PaymentBrandMark } from './PaymentBadges';
 import { SafeImage } from './SafeImage';
 
@@ -30,6 +37,15 @@ interface CartDrawerProps {
   cart: CartItem[];
   products: Product[];
   promos: PromoCode[];
+  user: AuthUserProfile | null;
+  isSigningIn?: boolean;
+  onSignInGoogle: () => void;
+  onSaveContact?: (contact: {
+    displayName: string;
+    phone: string;
+    defaultAddress: string;
+  }) => Promise<void> | void;
+  onOpenAssistant?: () => void;
   onClose: () => void;
   onUpdateQty: (productId: string, size: AgeSizeKey, delta: number) => void;
   onRemoveItem: (productId: string, size: AgeSizeKey) => void;
@@ -54,6 +70,11 @@ export function CartDrawer({
   cart,
   products,
   promos,
+  user,
+  isSigningIn = false,
+  onSignInGoogle,
+  onSaveContact,
+  onOpenAssistant,
   onClose,
   onUpdateQty,
   onRemoveItem,
@@ -75,6 +96,23 @@ export function CartDrawer({
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isCheckingStatus, setIsCheckingStatus] = useState(false);
   const [submitError, setSubmitError] = useState('');
+  const [fieldErrors, setFieldErrors] = useState<{
+    name?: string;
+    phone?: string;
+    address?: string;
+  }>({});
+
+  // Pre-fill saved profile contact details when drawer opens or user logs in
+  useEffect(() => {
+    if (!user) return;
+    setCustomerName((prev) => (prev.trim() === '' && user.displayName ? user.displayName : prev));
+    setPhone((prev) =>
+      (prev.trim() === '' || prev.trim() === '+998') && user.phone ? user.phone : prev,
+    );
+    setAddress((prev) =>
+      prev.trim() === '' && user.defaultAddress ? user.defaultAddress : prev,
+    );
+  }, [user, isOpen]);
 
   if (!isOpen) return null;
 
@@ -114,22 +152,59 @@ export function CartDrawer({
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    if (enrichedItems.length === 0 || isSubmitting) return;
+    if (enrichedItems.length === 0 || isSubmitting || !user) return;
+
+    const cleanName = customerName.trim();
+    const cleanPhone = phone.trim();
+    const phoneDigits = cleanPhone.replace(/\D/g, '');
+    const cleanAddress = address.trim();
+
+    const nextErrors: { name?: string; phone?: string; address?: string } = {};
+    if (cleanName.length < 2) {
+      nextErrors.name = t.cart.nameRequiredError;
+    }
+    if (phoneDigits.length < 9 || phoneDigits.length > 15) {
+      nextErrors.phone = t.cart.phoneRequiredError;
+    }
+    if (deliveryMethod === 'courier' && cleanAddress.length < 5) {
+      nextErrors.address = t.cart.addressRequiredError;
+    }
+
+    if (nextErrors.name || nextErrors.phone || nextErrors.address) {
+      setFieldErrors(nextErrors);
+      setSubmitError('');
+      return;
+    }
+
+    setFieldErrors({});
     setSubmitError('');
     setIsSubmitting(true);
 
     try {
+      const resolvedAddress =
+        deliveryMethod === 'courier' ? cleanAddress : t.cart.pickupAddress;
+
       const created = await onPlaceOrder({
-        customerName: customerName.trim() || t.cart.fullNamePlaceholder,
-        phone: phone.trim(),
+        customerName: cleanName,
+        phone: cleanPhone,
         deliveryMethod,
-        address:
-          deliveryMethod === 'courier' ? address.trim() : t.cart.pickupAddress,
+        address: resolvedAddress,
         paymentProvider,
         promoCode: appliedPromo?.code,
         discountUzs,
         totalUzs,
       });
+
+      if (onSaveContact) {
+        void Promise.resolve(
+          onSaveContact({
+            displayName: cleanName,
+            phone: cleanPhone,
+            defaultAddress:
+              deliveryMethod === 'courier' ? cleanAddress : user.defaultAddress || '',
+          }),
+        ).catch(() => {});
+      }
 
       setConfirmedOrder(created);
       setAppliedPromo(null);
@@ -144,6 +219,7 @@ export function CartDrawer({
   const handleCloseDrawer = () => {
     setConfirmedOrder(null);
     setSubmitError('');
+    setFieldErrors({});
     onClose();
   };
 
@@ -221,7 +297,19 @@ export function CartDrawer({
               </div>
               <div className="flex justify-between gap-2">
                 <span className="text-zinc-500">{t.cart.delivery}</span>
-                <span className="font-medium text-zinc-900 text-right">{confirmedOrder.address}</span>
+                {confirmedOrder.deliveryMethod === 'pickup' ? (
+                  <a
+                    href={STORE_GOOGLE_MAPS_URL}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="font-medium text-rose-600 hover:text-rose-700 underline underline-offset-2 text-right inline-flex items-center gap-1"
+                  >
+                    <span>{confirmedOrder.address}</span>
+                    <ExternalLink className="w-3 h-3 shrink-0" />
+                  </a>
+                ) : (
+                  <span className="font-medium text-zinc-900 text-right">{confirmedOrder.address}</span>
+                )}
               </div>
               <div className="flex justify-between pt-2 border-t border-zinc-100 font-bold">
                 <span className="text-zinc-950">{t.cart.total}</span>
@@ -417,162 +505,285 @@ export function CartDrawer({
               {promoError && <p className="text-xs text-rose-600">{promoError}</p>}
             </div>
 
-            {/* Fast Checkout Details */}
-            <div className="space-y-4 pt-4 border-t border-zinc-200">
-              <h3 className="font-display text-base font-bold text-zinc-950">
-                {t.cart.fastCheckout}
-              </h3>
-
-              <div className="grid grid-cols-2 gap-2.5">
-                <button
-                  type="button"
-                  onClick={() => setDeliveryMethod('courier')}
-                  className={`p-3 rounded-xl border text-left transition-colors cursor-pointer ${
-                    deliveryMethod === 'courier'
-                      ? 'border-rose-600 bg-rose-50/40'
-                      : 'border-zinc-200 hover:border-zinc-400'
-                  }`}
-                >
-                  <div className="text-xs font-semibold text-zinc-950">{t.cart.courierTitle}</div>
-                  <div className="text-xs text-zinc-500 mt-0.5">{t.cart.courierSub}</div>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setDeliveryMethod('pickup')}
-                  className={`p-3 rounded-xl border text-left transition-colors cursor-pointer ${
-                    deliveryMethod === 'pickup'
-                      ? 'border-rose-600 bg-rose-50/40'
-                      : 'border-zinc-200 hover:border-zinc-400'
-                  }`}
-                >
-                  <div className="text-xs font-semibold text-zinc-950">{t.cart.pickupTitle}</div>
-                  <div className="text-xs text-emerald-700 font-medium mt-0.5">
-                    {t.cart.pickupSub}
+            {/* Fast Checkout Details OR Login Gate */}
+            {!user ? (
+              <div className="space-y-4 pt-4 border-t border-zinc-200">
+                <div className="p-4 rounded-xl bg-zinc-50 border border-zinc-200 space-y-3">
+                  <div className="space-y-1">
+                    <h3 className="font-display text-base font-bold text-zinc-950">
+                      {t.cart.signInToCheckoutTitle}
+                    </h3>
+                    <p className="text-xs text-zinc-600 leading-relaxed">
+                      {t.cart.signInToCheckoutDesc}
+                    </p>
                   </div>
-                </button>
-              </div>
+                  <button
+                    type="button"
+                    disabled={isSigningIn}
+                    onClick={onSignInGoogle}
+                    className="w-full py-3 px-4 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-60 text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                  >
+                    <LogIn className="w-4 h-4 shrink-0" />
+                    <span>
+                      {isSigningIn ? t.auth.signingIn : t.auth.continueWithGoogle}
+                    </span>
+                  </button>
+                </div>
 
-              {deliveryMethod === 'pickup' && (
-                <div className="flex items-start gap-2.5 p-3 rounded-xl bg-zinc-50 border border-zinc-200 text-xs text-zinc-700">
-                  <MapPin className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
-                  <span>{t.cart.pickupLandmarkHint}</span>
+                <div className="flex justify-between text-base font-bold text-zinc-950 pt-2 border-t border-zinc-100 tabular-nums">
+                  <span>{t.cart.total}</span>
+                  <span className="text-rose-600">{formatUZS(totalUzs, lang)}</span>
                 </div>
-              )}
 
-              <div className="space-y-3">
-                <div>
-                  <label htmlFor="checkout-name" className="block text-xs font-semibold text-zinc-700 mb-1">
-                    {t.cart.fullNameLabel}
-                  </label>
-                  <input
-                    id="checkout-name"
-                    type="text"
-                    required
-                    value={customerName}
-                    onChange={(e) => setCustomerName(e.target.value)}
-                    placeholder={t.cart.fullNamePlaceholder}
-                    className="w-full px-3 py-2.5 rounded-lg border border-zinc-200 text-sm focus:border-zinc-900 focus:outline-none"
-                  />
-                </div>
-                <div>
-                  <label htmlFor="checkout-phone" className="block text-xs font-semibold text-zinc-700 mb-1">
-                    {t.cart.phoneLabel}
-                  </label>
-                  <input
-                    id="checkout-phone"
-                    type="tel"
-                    required
-                    value={phone}
-                    onChange={(e) => setPhone(e.target.value)}
-                    placeholder="+998 90 123 45 67"
-                    className="w-full px-3 py-2.5 rounded-lg border border-zinc-200 text-sm font-mono focus:border-zinc-900 focus:outline-none"
-                  />
-                </div>
-                {deliveryMethod === 'courier' && (
-                  <div>
-                    <label htmlFor="checkout-address" className="block text-xs font-semibold text-zinc-700 mb-1">
-                      {t.cart.addressLabel}
-                    </label>
-                    <input
-                      id="checkout-address"
-                      type="text"
-                      required
-                      value={address}
-                      onChange={(e) => setAddress(e.target.value)}
-                      placeholder={t.cart.addressPlaceholder}
-                      className="w-full px-3 py-2.5 rounded-lg border border-zinc-200 text-sm focus:border-zinc-900 focus:outline-none"
-                    />
-                  </div>
+                {onOpenAssistant && (
+                  <button
+                    type="button"
+                    onClick={onOpenAssistant}
+                    className="w-full py-2.5 px-4 rounded-xl border border-zinc-200 hover:border-rose-400 text-zinc-700 hover:text-rose-600 text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                  >
+                    <Sparkles className="w-3.5 h-3.5 text-rose-600" />
+                    <span>{t.assistant.needHelpBtn}</span>
+                  </button>
                 )}
               </div>
+            ) : (
+              <>
+                <div className="space-y-4 pt-4 border-t border-zinc-200">
+                  <h3 className="font-display text-base font-bold text-zinc-950">
+                    {t.cart.fastCheckout}
+                  </h3>
 
-              {/* Payment Options: Payme, Click, Uzum */}
-              <div className="space-y-2">
-                <span className="block text-xs font-semibold text-zinc-700">
-                  {t.cart.paymentMethodLabel}
-                </span>
-                <div className="grid grid-cols-3 gap-2">
-                  {PAYMENT_IDS.map((provider) => {
-                    const selected = paymentProvider === provider;
-                    return (
-                      <button
-                        key={provider}
-                        type="button"
-                        onClick={() => setPaymentProvider(provider)}
-                        className={`p-2.5 rounded-xl border text-center flex flex-col items-center gap-1 transition-all cursor-pointer ${
-                          selected
-                            ? 'border-rose-600 bg-rose-50/40 ring-1 ring-rose-600'
-                            : 'border-zinc-200 hover:border-zinc-400'
-                        }`}
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <button
+                      type="button"
+                      onClick={() => setDeliveryMethod('courier')}
+                      className={`p-3 rounded-xl border text-left transition-colors cursor-pointer ${
+                        deliveryMethod === 'courier'
+                          ? 'border-rose-600 bg-rose-50/40'
+                          : 'border-zinc-200 hover:border-zinc-400'
+                      }`}
+                    >
+                      <div className="text-xs font-semibold text-zinc-950">{t.cart.courierTitle}</div>
+                      <div className="text-xs text-zinc-500 mt-0.5">{t.cart.courierSub}</div>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setDeliveryMethod('pickup')}
+                      className={`p-3 rounded-xl border text-left transition-colors cursor-pointer ${
+                        deliveryMethod === 'pickup'
+                          ? 'border-rose-600 bg-rose-50/40'
+                          : 'border-zinc-200 hover:border-zinc-400'
+                      }`}
+                    >
+                      <div className="text-xs font-semibold text-zinc-950">{t.cart.pickupTitle}</div>
+                      <div className="text-xs text-emerald-700 font-medium mt-0.5">
+                        {t.cart.pickupSub}
+                      </div>
+                    </button>
+                  </div>
+
+                  {deliveryMethod === 'pickup' && (
+                    <div className="p-3 rounded-xl bg-zinc-50 border border-zinc-200 text-xs text-zinc-700 space-y-2">
+                      <a
+                        href={STORE_GOOGLE_MAPS_URL}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="flex items-start gap-2 text-zinc-800 hover:text-rose-600 transition-colors font-medium"
                       >
-                        <PaymentBrandMark provider={provider} size="md" />
-                        <div className="text-[10px] sm:text-[11px] leading-tight text-zinc-500">
-                          {t.cart.paymentSubtitles[provider]}
-                        </div>
-                      </button>
-                    );
-                  })}
+                        <MapPin className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                        <span className="underline underline-offset-2 decoration-zinc-300 hover:decoration-rose-500">
+                          {t.cart.pickupLandmarkHint}
+                        </span>
+                      </a>
+                      <div className="flex flex-wrap items-center gap-3 pl-6 text-[11px] font-semibold">
+                        <a
+                          href={STORE_GOOGLE_MAPS_URL}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 text-rose-600 hover:text-rose-700"
+                        >
+                          <span>{t.location.googleMaps}</span>
+                          <ExternalLink className="w-3 h-3" />
+                        </a>
+                        <span className="text-zinc-300" aria-hidden="true">·</span>
+                        <a
+                          href={STORE_YANDEX_MAPS_URL}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 text-zinc-700 hover:text-rose-600"
+                        >
+                          <span>{t.location.yandexMaps}</span>
+                          <ExternalLink className="w-3 h-3" />
+                        </a>
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="space-y-3">
+                    <div>
+                      <label htmlFor="checkout-name" className="block text-xs font-semibold text-zinc-700 mb-1">
+                        {t.cart.fullNameLabel} <span className="text-rose-600">*</span>
+                      </label>
+                      <input
+                        id="checkout-name"
+                        type="text"
+                        required
+                        value={customerName}
+                        onChange={(e) => {
+                          setCustomerName(e.target.value);
+                          if (fieldErrors.name) {
+                            setFieldErrors((prev) => ({ ...prev, name: undefined }));
+                          }
+                        }}
+                        placeholder={t.cart.fullNamePlaceholder}
+                        className={`w-full px-3 py-2.5 rounded-lg border text-sm focus:outline-none ${
+                          fieldErrors.name
+                            ? 'border-rose-500 focus:border-rose-600 bg-rose-50/30'
+                            : 'border-zinc-200 focus:border-zinc-900'
+                        }`}
+                      />
+                      {fieldErrors.name && (
+                        <p className="text-xs text-rose-600 mt-1 font-medium">{fieldErrors.name}</p>
+                      )}
+                    </div>
+                    <div>
+                      <label htmlFor="checkout-phone" className="block text-xs font-semibold text-zinc-700 mb-1">
+                        {t.cart.phoneLabel} <span className="text-rose-600">*</span>
+                      </label>
+                      <input
+                        id="checkout-phone"
+                        type="tel"
+                        required
+                        value={phone}
+                        onChange={(e) => {
+                          setPhone(e.target.value);
+                          if (fieldErrors.phone) {
+                            setFieldErrors((prev) => ({ ...prev, phone: undefined }));
+                          }
+                        }}
+                        placeholder="+998 90 123 45 67"
+                        className={`w-full px-3 py-2.5 rounded-lg border text-sm font-mono focus:outline-none ${
+                          fieldErrors.phone
+                            ? 'border-rose-500 focus:border-rose-600 bg-rose-50/30'
+                            : 'border-zinc-200 focus:border-zinc-900'
+                        }`}
+                      />
+                      {fieldErrors.phone && (
+                        <p className="text-xs text-rose-600 mt-1 font-medium">{fieldErrors.phone}</p>
+                      )}
+                    </div>
+                    {deliveryMethod === 'courier' && (
+                      <div>
+                        <label htmlFor="checkout-address" className="block text-xs font-semibold text-zinc-700 mb-1">
+                          {t.cart.addressLabel} <span className="text-rose-600">*</span>
+                        </label>
+                        <input
+                          id="checkout-address"
+                          type="text"
+                          required
+                          value={address}
+                          onChange={(e) => {
+                            setAddress(e.target.value);
+                            if (fieldErrors.address) {
+                              setFieldErrors((prev) => ({ ...prev, address: undefined }));
+                            }
+                          }}
+                          placeholder={t.cart.addressPlaceholder}
+                          className={`w-full px-3 py-2.5 rounded-lg border text-sm focus:outline-none ${
+                            fieldErrors.address
+                              ? 'border-rose-500 focus:border-rose-600 bg-rose-50/30'
+                              : 'border-zinc-200 focus:border-zinc-900'
+                          }`}
+                        />
+                        {fieldErrors.address && (
+                          <p className="text-xs text-rose-600 mt-1 font-medium">
+                            {fieldErrors.address}
+                          </p>
+                        )}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Payment Options: Payme, Click, Uzum */}
+                  <div className="space-y-2">
+                    <span className="block text-xs font-semibold text-zinc-700">
+                      {t.cart.paymentMethodLabel}
+                    </span>
+                    <div className="grid grid-cols-3 gap-2">
+                      {PAYMENT_IDS.map((provider) => {
+                        const selected = paymentProvider === provider;
+                        return (
+                          <button
+                            key={provider}
+                            type="button"
+                            onClick={() => setPaymentProvider(provider)}
+                            className={`p-2.5 rounded-xl border text-center flex flex-col items-center gap-1 transition-all cursor-pointer ${
+                              selected
+                                ? 'border-rose-600 bg-rose-50/40 ring-1 ring-rose-600'
+                                : 'border-zinc-200 hover:border-zinc-400'
+                            }`}
+                          >
+                            <PaymentBrandMark provider={provider} size="md" />
+                            <div className="text-[10px] sm:text-[11px] leading-tight text-zinc-500">
+                              {t.cart.paymentSubtitles[provider]}
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
                 </div>
-              </div>
-            </div>
 
-            {/* Totals & Submit */}
-            <div className="pt-4 border-t border-zinc-200 space-y-2 text-sm tabular-nums">
-              <div className="flex justify-between text-zinc-600">
-                <span>{t.cart.subtotal}</span>
-                <span>{formatUZS(subtotalUzs, lang)}</span>
-              </div>
-              {discountUzs > 0 && appliedPromo && (
-                <div className="flex justify-between text-emerald-700 font-medium">
-                  <span>{t.cart.promoRow(appliedPromo.code)}</span>
-                  <span>−{formatUZS(discountUzs, lang)}</span>
+                {/* Totals & Submit */}
+                <div className="pt-4 border-t border-zinc-200 space-y-2 text-sm tabular-nums">
+                  <div className="flex justify-between text-zinc-600">
+                    <span>{t.cart.subtotal}</span>
+                    <span>{formatUZS(subtotalUzs, lang)}</span>
+                  </div>
+                  {discountUzs > 0 && appliedPromo && (
+                    <div className="flex justify-between text-emerald-700 font-medium">
+                      <span>{t.cart.promoRow(appliedPromo.code)}</span>
+                      <span>−{formatUZS(discountUzs, lang)}</span>
+                    </div>
+                  )}
+                  <div className="flex justify-between text-zinc-600">
+                    <span>{t.cart.deliveryRow}</span>
+                    <span>
+                      {deliveryMethod === 'courier' ? t.cart.deliveryYandexRate : t.cart.free}
+                    </span>
+                  </div>
+                  <div className="flex justify-between text-base font-bold text-zinc-950 pt-2 border-t border-zinc-100">
+                    <span>{t.cart.total}</span>
+                    <span className="text-rose-600">{formatUZS(totalUzs, lang)}</span>
+                  </div>
+
+                  {submitError && (
+                    <p className="text-xs font-medium text-rose-600 pt-1">{submitError}</p>
+                  )}
+
+                  <button
+                    type="submit"
+                    disabled={isSubmitting}
+                    className="w-full mt-3 py-3.5 px-4 sm:px-6 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-60 text-white text-xs sm:text-sm font-semibold text-center leading-snug transition-colors cursor-pointer"
+                  >
+                    {isSubmitting
+                      ? t.cart.submittingOrder
+                      : t.cart.payWith(formatUZS(totalUzs, lang), paymentProvider)}
+                  </button>
+
+                  {onOpenAssistant && (
+                    <button
+                      type="button"
+                      onClick={onOpenAssistant}
+                      className="w-full py-2 px-4 rounded-xl text-zinc-500 hover:text-rose-600 text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                    >
+                      <Sparkles className="w-3.5 h-3.5 text-rose-600" />
+                      <span>{t.assistant.needHelpBtn}</span>
+                    </button>
+                  )}
                 </div>
-              )}
-              <div className="flex justify-between text-zinc-600">
-                <span>{t.cart.deliveryRow}</span>
-                <span>
-                  {deliveryMethod === 'courier' ? t.cart.deliveryYandexRate : t.cart.free}
-                </span>
-              </div>
-              <div className="flex justify-between text-base font-bold text-zinc-950 pt-2 border-t border-zinc-100">
-                <span>{t.cart.total}</span>
-                <span className="text-rose-600">{formatUZS(totalUzs, lang)}</span>
-              </div>
-
-              {submitError && (
-                <p className="text-xs font-medium text-rose-600 pt-1">{submitError}</p>
-              )}
-
-              <button
-                type="submit"
-                disabled={isSubmitting}
-                className="w-full mt-3 py-3.5 px-4 sm:px-6 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-60 text-white text-xs sm:text-sm font-semibold text-center leading-snug transition-colors cursor-pointer"
-              >
-                {isSubmitting
-                  ? t.cart.submittingOrder
-                  : t.cart.payWith(formatUZS(totalUzs, lang), paymentProvider)}
-              </button>
-            </div>
+              </>
+            )}
           </form>
         )}
       </div>

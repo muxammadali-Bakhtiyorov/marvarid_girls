@@ -1,8 +1,13 @@
-import { ArrowRight, Ruler, Search, Sparkles, Truck, RefreshCw, ShieldCheck, X } from 'lucide-react';
+import { ArrowRight, ExternalLink, MapPin, Ruler, Search, Sparkles, Truck, RefreshCw, ShieldCheck, X } from 'lucide-react';
 import { HERO_LOOKBOOK_IMAGE } from '../data/initialStoreData';
 import { getLocalizedProductText, TRANSLATIONS, type Language } from '../i18n/translations';
 import type { AgeSizeKey, CategoryFilter, Product, ProductCategory } from '../types/store';
-import { formatUZS, normalizeCategoryKey } from '../utils/format';
+import {
+  formatUZS,
+  normalizeCategoryKey,
+  STORE_GOOGLE_MAPS_URL,
+  STORE_YANDEX_MAPS_URL,
+} from '../utils/format';
 import { PaymentLogoStrip } from './PaymentBadges';
 import { SafeImage } from './SafeImage';
 
@@ -487,6 +492,28 @@ export function StorefrontView({
               <p className="text-sm text-zinc-600 leading-relaxed">
                 {t.promises.deliveryDesc}
               </p>
+              <div className="flex flex-wrap items-center gap-3 pt-1 text-xs font-semibold">
+                <a
+                  href={STORE_GOOGLE_MAPS_URL}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 text-rose-600 hover:text-rose-700"
+                >
+                  <MapPin className="w-3.5 h-3.5 shrink-0" />
+                  <span>{t.location.googleMaps}</span>
+                  <ExternalLink className="w-3 h-3" />
+                </a>
+                <span className="text-zinc-300" aria-hidden="true">·</span>
+                <a
+                  href={STORE_YANDEX_MAPS_URL}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 text-zinc-700 hover:text-rose-600"
+                >
+                  <span>{t.location.yandexMaps}</span>
+                  <ExternalLink className="w-3 h-3" />
+                </a>
+              </div>
             </div>
             <div className="space-y-2">
               <RefreshCw className="w-5 h-5 text-rose-600" strokeWidth={1.75} />

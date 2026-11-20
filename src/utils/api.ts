@@ -9,6 +9,8 @@ import type {
   ProductStatus,
   PromoCode,
 } from '../types/store';
+import { getFirebaseIdToken } from '../lib/firebase';
+import { getTelegramInitData } from './telegram';
 
 export const CONFIGURED_API_URL = (import.meta.env.VITE_API_URL ?? '')
   .toString()
@@ -86,8 +88,11 @@ function normalizePaymentProvider(raw?: string | null): PaymentProvider {
 }
 
 function normalizeOrderStatus(raw?: string): OrderStatus {
+  if (raw === 'processing') return 'processing';
   if (raw === 'paid') return 'paid';
   if (raw === 'shipped') return 'shipped';
+  if (raw === 'cancelled') return 'cancelled';
+  if (raw === 'refunded') return 'refunded';
   return 'pending';
 }
 
@@ -178,6 +183,18 @@ async function requestJson<T>(
     headers['x-admin-key'] = adminKey;
   }
 
+  const tgInitData = getTelegramInitData();
+  if (tgInitData && !headers['X-Telegram-Init-Data']) {
+    headers['X-Telegram-Init-Data'] = tgInitData;
+  }
+
+  if (!headers['Authorization']) {
+    const idToken = await getFirebaseIdToken();
+    if (idToken) {
+      headers['Authorization'] = `Bearer ${idToken}`;
+    }
+  }
+
   const res = await fetch(`${baseUrl}${path}`, {
     ...options,
     headers,
@@ -256,6 +273,48 @@ export async function fetchOrderStatusApi(baseUrl: string, orderId: string): Pro
     `/api/orders/${encodeURIComponent(orderId)}`,
   );
   return mapDbOrder(data.order);
+}
+
+export async function fetchMyOrdersApi(baseUrl: string): Promise<Order[]> {
+  const data = await requestJson<{ orders: RawDbOrder[] }>(baseUrl, '/api/my/orders');
+  return (data.orders ?? []).map(mapDbOrder);
+}
+
+export async function cancelMyOrderApi(baseUrl: string, orderId: string): Promise<Order> {
+  const data = await requestJson<{ order: RawDbOrder }>(
+    baseUrl,
+    `/api/my/orders/${encodeURIComponent(orderId)}/cancel`,
+    { method: 'POST' },
+  );
+  return mapDbOrder(data.order);
+}
+
+export interface AskAiHistoryItem {
+  role: 'user' | 'assistant';
+  text: string;
+}
+
+export async function askStoreAiApi(
+  baseUrl: string,
+  payload: {
+    question: string;
+    lang: string;
+    product?: Product | null;
+    history?: AskAiHistoryItem[];
+    catalog?: Array<{
+      id: string;
+      title: string;
+      category: string;
+      priceUzs: number;
+      ageSizes: Record<string, number>;
+    }>;
+  },
+): Promise<string> {
+  const data = await requestJson<{ answer: string }>(baseUrl, '/api/ai/ask', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+  return data.answer;
 }
 
 export async function fetchAdminProducts(baseUrl: string, adminKey?: string): Promise<Product[]> {

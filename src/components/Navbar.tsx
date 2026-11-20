@@ -1,19 +1,22 @@
 import { useState } from 'react';
-import { Menu, ShieldCheck, ShoppingBag, X } from 'lucide-react';
+import { Menu, ShieldCheck, ShoppingBag, Sparkles, UserRound, X } from 'lucide-react';
 import { TRANSLATIONS, type Language } from '../i18n/translations';
-import type { CategoryFilter } from '../types/store';
+import type { AuthUserProfile, CategoryFilter } from '../types/store';
 
-export type ActiveRoute = 'storefront' | 'pdp' | 'admin';
+export type ActiveRoute = 'storefront' | 'pdp' | 'profile' | 'admin';
 
 interface NavbarProps {
   lang: Language;
   activeRoute: ActiveRoute;
   activeCategory: CategoryFilter;
   bagCount: number;
+  user: AuthUserProfile | null;
   onChangeLang: (lang: Language) => void;
   onNavigateStorefront: (category?: CategoryFilter) => void;
+  onNavigateProfile: () => void;
   onNavigateAdmin: () => void;
   onOpenBag: () => void;
+  onOpenAssistant: () => void;
 }
 
 const NAV_CATEGORIES: CategoryFilter[] = ['All', 'Hoodies', 'Dresses', 'Denim', 'Sets', 'Sale'];
@@ -28,13 +31,17 @@ export function Navbar({
   activeRoute,
   activeCategory,
   bagCount,
+  user,
   onChangeLang,
   onNavigateStorefront,
+  onNavigateProfile,
   onNavigateAdmin,
   onOpenBag,
+  onOpenAssistant,
 }: NavbarProps) {
   const t = TRANSLATIONS[lang];
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const isAdmin = Boolean(user?.isAdmin);
 
   const categoryLabel = (cat: CategoryFilter): string => {
     switch (cat) {
@@ -58,6 +65,11 @@ export function Navbar({
     onNavigateStorefront(cat);
   };
 
+  const handleMobileProfile = () => {
+    setMobileMenuOpen(false);
+    onNavigateProfile();
+  };
+
   const handleMobileAdmin = () => {
     setMobileMenuOpen(false);
     onNavigateAdmin();
@@ -65,7 +77,7 @@ export function Navbar({
 
   return (
     <header className="sticky top-0 z-40 bg-white/95 backdrop-blur-md border-b border-zinc-200">
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-3 lg:gap-8">
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-3 lg:gap-6">
         {/* Zone 1: Single-line brand wordmark */}
         <button
           type="button"
@@ -84,7 +96,8 @@ export function Navbar({
           className="hidden lg:flex items-center gap-5 text-sm font-medium"
         >
           {NAV_CATEGORIES.map((category) => {
-            const isSelected = activeRoute !== 'admin' && activeCategory === category;
+            const isSelected =
+              activeRoute !== 'admin' && activeRoute !== 'profile' && activeCategory === category;
             return (
               <button
                 key={category}
@@ -103,24 +116,26 @@ export function Navbar({
               </button>
             );
           })}
-          <button
-            type="button"
-            onClick={onNavigateAdmin}
-            className={`relative py-1 whitespace-nowrap shrink-0 transition-colors duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-600 rounded ${
-              activeRoute === 'admin'
-                ? 'text-rose-600 font-semibold'
-                : 'text-zinc-600 hover:text-zinc-950'
-            }`}
-          >
-            {t.nav.admin}
-            {activeRoute === 'admin' && (
-              <span className="absolute inset-x-0 -bottom-0.5 h-0.5 bg-rose-600 rounded-full" />
-            )}
-          </button>
+          {isAdmin && (
+            <button
+              type="button"
+              onClick={onNavigateAdmin}
+              className={`relative py-1 whitespace-nowrap shrink-0 transition-colors duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-600 rounded ${
+                activeRoute === 'admin'
+                  ? 'text-rose-600 font-semibold'
+                  : 'text-zinc-600 hover:text-zinc-950'
+              }`}
+            >
+              {t.nav.admin}
+              {activeRoute === 'admin' && (
+                <span className="absolute inset-x-0 -bottom-0.5 h-0.5 bg-rose-600 rounded-full" />
+              )}
+            </button>
+          )}
         </nav>
 
-        {/* Zone 3: Desktop Language Switcher + Primary Bag Action + Mobile Menu Toggle */}
-        <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+        {/* Zone 3: Language + AI Help + Account/Profile + Primary Bag + Mobile Menu */}
+        <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
           <div
             role="group"
             aria-label="Language selector"
@@ -144,6 +159,38 @@ export function Navbar({
               );
             })}
           </div>
+
+          <button
+            type="button"
+            onClick={() => {
+              setMobileMenuOpen(false);
+              onOpenAssistant();
+            }}
+            aria-label={t.nav.assistant}
+            className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 min-h-[40px] rounded-lg border border-zinc-200 bg-white hover:border-rose-400 hover:text-rose-600 text-zinc-800 text-xs sm:text-sm font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+          >
+            <Sparkles className="w-4 h-4 text-rose-600 shrink-0" />
+            <span className="hidden md:inline">{t.nav.assistant}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setMobileMenuOpen(false);
+              onNavigateProfile();
+            }}
+            aria-label={user ? t.nav.profile : t.nav.signIn}
+            className={`hidden sm:inline-flex items-center gap-1.5 px-3 py-2 min-h-[40px] rounded-lg border text-xs sm:text-sm font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+              activeRoute === 'profile'
+                ? 'border-rose-600 bg-rose-50 text-rose-700'
+                : 'border-zinc-200 bg-white hover:border-zinc-900 text-zinc-800'
+            }`}
+          >
+            <UserRound className="w-4 h-4 shrink-0" />
+            <span className="max-w-[110px] truncate">
+              {user ? user.displayName.split(' ')[0] || t.nav.profile : t.nav.signIn}
+            </span>
+          </button>
 
           <button
             type="button"
@@ -182,7 +229,10 @@ export function Navbar({
             </div>
             <div className="grid grid-cols-2 gap-2">
               {NAV_CATEGORIES.map((category) => {
-                const isSelected = activeRoute !== 'admin' && activeCategory === category;
+                const isSelected =
+                  activeRoute !== 'admin' &&
+                  activeRoute !== 'profile' &&
+                  activeCategory === category;
                 return (
                   <button
                     key={category}
@@ -205,24 +255,44 @@ export function Navbar({
             </div>
           </div>
 
-          <div className="pt-3 border-t border-zinc-100 flex flex-col gap-3">
+          <div className="pt-3 border-t border-zinc-100 flex flex-col gap-2.5">
             <button
               type="button"
-              onClick={handleMobileAdmin}
+              onClick={handleMobileProfile}
               className={`w-full flex items-center justify-between px-3.5 py-2.5 min-h-[44px] rounded-xl text-sm font-semibold border transition-colors cursor-pointer ${
-                activeRoute === 'admin'
+                activeRoute === 'profile'
                   ? 'border-rose-600 bg-rose-50 text-rose-700'
                   : 'border-zinc-200 bg-zinc-50 text-zinc-900 hover:border-zinc-400'
               }`}
             >
-              <span className="inline-flex items-center gap-2">
-                <ShieldCheck className="w-4 h-4 text-rose-600" />
-                <span>{t.footer.adminLink}</span>
+              <span className="inline-flex items-center gap-2 min-w-0">
+                <UserRound className="w-4 h-4 text-rose-600 shrink-0" />
+                <span className="truncate">
+                  {user ? `${t.nav.profile} (${user.displayName})` : t.nav.signIn}
+                </span>
               </span>
               <span className="text-xs text-zinc-400">→</span>
             </button>
 
-            <div className="flex items-center justify-between gap-3">
+            {isAdmin && (
+              <button
+                type="button"
+                onClick={handleMobileAdmin}
+                className={`w-full flex items-center justify-between px-3.5 py-2.5 min-h-[44px] rounded-xl text-sm font-semibold border transition-colors cursor-pointer ${
+                  activeRoute === 'admin'
+                    ? 'border-rose-600 bg-rose-50 text-rose-700'
+                    : 'border-zinc-200 bg-zinc-50 text-zinc-900 hover:border-zinc-400'
+                }`}
+              >
+                <span className="inline-flex items-center gap-2">
+                  <ShieldCheck className="w-4 h-4 text-rose-600" />
+                  <span>{t.footer.adminLink}</span>
+                </span>
+                <span className="text-xs text-zinc-400">→</span>
+              </button>
+            )}
+
+            <div className="flex items-center justify-between gap-3 pt-1">
               <span className="text-xs font-semibold text-zinc-500">{t.nav.language}</span>
               <div
                 role="group"
@@ -254,4 +324,3 @@ export function Navbar({
     </header>
   );
 }
-

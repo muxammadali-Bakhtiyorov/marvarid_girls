@@ -13,6 +13,7 @@ import {
   Tag,
   Trash2,
   Truck,
+  XCircle,
 } from 'lucide-react';
 import { getLocalizedProductText, TRANSLATIONS, type Language } from '../i18n/translations';
 import type {
@@ -37,6 +38,7 @@ interface AdminDashboardViewProps {
   needsAdminKey?: boolean;
   adminKeyError?: string;
   onUnlockAdminKey?: (key: string) => void;
+  onSignInGoogle?: () => void;
   onRefreshAdmin?: () => void;
   onUpdateProductStatus: (productId: string, status: ProductStatus) => void;
   onAdjustStock: (productId: string, size: AgeSizeKey, delta: number) => void;
@@ -63,6 +65,7 @@ export function AdminDashboardView({
   needsAdminKey = false,
   adminKeyError = '',
   onUnlockAdminKey,
+  onSignInGoogle,
   onRefreshAdmin,
   onUpdateProductStatus,
   onAdjustStock,
@@ -244,9 +247,10 @@ export function AdminDashboardView({
 
   const orderStatusLabel = (st: OrderStatus | 'all') => {
     if (st === 'all') return t.admin.orderAll;
-    if (st === 'pending') return t.admin.orderPending;
+    if (st === 'pending' || st === 'processing') return t.admin.orderPending;
     if (st === 'paid') return t.admin.orderPaid;
-    return t.admin.orderShipped;
+    if (st === 'shipped') return t.admin.orderShipped;
+    return t.admin.orderCancelled;
   };
 
   return (
@@ -352,6 +356,15 @@ export function AdminDashboardView({
             >
               {t.admin.adminKeySubmit}
             </button>
+            {onSignInGoogle && (
+              <button
+                type="button"
+                onClick={onSignInGoogle}
+                className="w-full py-2.5 rounded-xl border border-zinc-200 hover:border-zinc-900 text-zinc-800 text-xs font-semibold transition-colors cursor-pointer"
+              >
+                {t.auth.continueWithGoogle}
+              </button>
+            )}
           </form>
         ) : (
           <>
@@ -908,7 +921,7 @@ export function AdminDashboardView({
               </div>
 
               <div className="grid grid-cols-2 sm:inline-flex items-center gap-1 p-1 bg-zinc-100 rounded-lg w-full sm:w-auto">
-                {(['all', 'pending', 'paid', 'shipped'] as const).map((st) => (
+                {(['all', 'pending', 'paid', 'shipped', 'cancelled'] as const).map((st) => (
                   <button
                     key={st}
                     type="button"
@@ -981,12 +994,12 @@ export function AdminDashboardView({
                       })}
                     </ul>
 
-                    <div className="grid grid-cols-3 gap-1 p-1 bg-zinc-100 rounded-lg">
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-1 p-1 bg-zinc-100 rounded-lg">
                       <button
                         type="button"
                         onClick={() => onUpdateOrderStatus(order.id, 'pending')}
                         className={`inline-flex items-center justify-center gap-1 px-1.5 py-2 rounded-md text-[11px] font-semibold cursor-pointer transition-colors ${
-                          order.status === 'pending'
+                          order.status === 'pending' || order.status === 'processing'
                             ? 'bg-amber-100 text-amber-800'
                             : 'text-zinc-500 hover:text-zinc-900'
                         }`}
@@ -1017,6 +1030,18 @@ export function AdminDashboardView({
                       >
                         <Truck className="w-3 h-3 shrink-0" />
                         <span className="truncate">{t.admin.orderShipped}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onUpdateOrderStatus(order.id, 'cancelled')}
+                        className={`inline-flex items-center justify-center gap-1 px-1.5 py-2 rounded-md text-[11px] font-semibold cursor-pointer transition-colors ${
+                          order.status === 'cancelled'
+                            ? 'bg-rose-600 text-white'
+                            : 'text-zinc-500 hover:text-rose-600'
+                        }`}
+                      >
+                        <XCircle className="w-3 h-3 shrink-0" />
+                        <span className="truncate">{t.admin.cancelOrderBtn}</span>
                       </button>
                     </div>
                   </div>
@@ -1106,7 +1131,7 @@ export function AdminDashboardView({
                               type="button"
                               onClick={() => onUpdateOrderStatus(order.id, 'pending')}
                               className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-semibold cursor-pointer transition-colors ${
-                                order.status === 'pending'
+                                order.status === 'pending' || order.status === 'processing'
                                   ? 'bg-amber-100 text-amber-800'
                                   : 'text-zinc-500 hover:text-zinc-900'
                               }`}
@@ -1137,6 +1162,18 @@ export function AdminDashboardView({
                             >
                               <Truck className="w-3 h-3" />
                               <span>{t.admin.orderShipped}</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => onUpdateOrderStatus(order.id, 'cancelled')}
+                              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-semibold cursor-pointer transition-colors ${
+                                order.status === 'cancelled'
+                                  ? 'bg-rose-600 text-white'
+                                  : 'text-zinc-500 hover:text-rose-600'
+                              }`}
+                            >
+                              <XCircle className="w-3 h-3" />
+                              <span>{t.admin.cancelOrderBtn}</span>
                             </button>
                           </div>
                         </td>

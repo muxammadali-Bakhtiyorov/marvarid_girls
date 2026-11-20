@@ -1,7 +1,8 @@
 import { useEffect } from 'react';
-import { Ruler, X } from 'lucide-react';
+import { ExternalLink, MapPin, Ruler, X } from 'lucide-react';
 import { AGE_SIZE_SPECS } from '../data/initialStoreData';
 import { TRANSLATIONS, type Language } from '../i18n/translations';
+import { STORE_GOOGLE_MAPS_URL, STORE_YANDEX_MAPS_URL } from '../utils/format';
 
 interface SizeGuideModalProps {
   lang: Language;
@@ -92,14 +93,45 @@ export function SizeGuideModal({ lang, isOpen, onClose }: SizeGuideModalProps) {
           </table>
         </div>
 
-        <div className="flex items-center justify-between gap-4 pt-2">
-          <p className="text-xs text-zinc-500">
-            {t.sizeGuide.footerNote}
-          </p>
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pt-2">
+          <div className="space-y-1.5">
+            <a
+              href={STORE_GOOGLE_MAPS_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-start gap-1.5 text-xs text-zinc-600 hover:text-rose-600 transition-colors"
+            >
+              <MapPin className="w-3.5 h-3.5 text-rose-600 shrink-0 mt-0.5" />
+              <span className="underline underline-offset-2 decoration-zinc-300 hover:decoration-rose-500">
+                {t.sizeGuide.footerNote}
+              </span>
+            </a>
+            <div className="flex items-center gap-2.5 pl-5 text-[11px] font-semibold">
+              <a
+                href={STORE_GOOGLE_MAPS_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 text-rose-600 hover:text-rose-700"
+              >
+                <span>{t.location.googleMaps}</span>
+                <ExternalLink className="w-2.5 h-2.5" />
+              </a>
+              <span className="text-zinc-300" aria-hidden="true">·</span>
+              <a
+                href={STORE_YANDEX_MAPS_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 text-zinc-600 hover:text-rose-600"
+              >
+                <span>{t.location.yandexMaps}</span>
+                <ExternalLink className="w-2.5 h-2.5" />
+              </a>
+            </div>
+          </div>
           <button
             type="button"
             onClick={onClose}
-            className="px-5 py-2.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 text-white text-sm font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+            className="px-5 py-2.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 text-white text-sm font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer self-end sm:self-auto"
           >
             {t.sizeGuide.close}
           </button>

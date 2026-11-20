@@ -5,17 +5,30 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { CheckCircle2, AlertCircle } from 'lucide-react';
+import type { User } from 'firebase/auth';
 import { AdminDashboardView } from './components/AdminDashboardView';
+import { AssistantDrawer } from './components/AssistantDrawer';
 import { CartDrawer } from './components/CartDrawer';
 import { Footer } from './components/Footer';
 import { Navbar, type ActiveRoute } from './components/Navbar';
 import { ProductDetailView } from './components/ProductDetailView';
+import { ProfileView } from './components/ProfileView';
 import { SizeGuideModal } from './components/SizeGuideModal';
 import { StorefrontView } from './components/StorefrontView';
 import { INITIAL_ORDERS, INITIAL_PRODUCTS, INITIAL_PROMOS } from './data/initialStoreData';
 import { getLocalizedProductText, TRANSLATIONS, type Language } from './i18n/translations';
+import {
+  auth,
+  checkIsAdminInFirestore,
+  saveUserContactDoc,
+  signInWithGoogle,
+  signOutGoogle,
+  subscribeAuthState,
+  syncUserProfileDoc,
+} from './lib/firebase';
 import type {
   AgeSizeKey,
+  AuthUserProfile,
   CartItem,
   CategoryFilter,
   DeliveryMethod,
@@ -29,6 +42,7 @@ import type {
 import {
   AdminAuthError,
   CONFIGURED_API_URL,
+  cancelMyOrderApi,
   cleanupAdminProducts,
   createAdminPromo,
   createOrderApi,
@@ -37,6 +51,7 @@ import {
   fetchAdminOrders,
   fetchAdminProducts,
   fetchAdminPromos,
+  fetchMyOrdersApi,
   fetchOrderStatusApi,
   fetchPublishedProducts,
   probeSameOriginProducts,
@@ -45,6 +60,12 @@ import {
   updateAdminProduct,
 } from './utils/api';
 import { normalizeCategoryKey } from './utils/format';
+import {
+  getTelegramStartParam,
+  getTelegramUser,
+  initTelegramWebApp,
+  isTelegramMiniApp,
+} from './utils/telegram';
 
 interface ToastState {
   message: string;
@@ -53,6 +74,7 @@ interface ToastState {
 
 const LANG_STORAGE_KEY = 'marvarid_lang';
 const ADMIN_KEY_STORAGE_KEY = 'marvarid_admin_key';
+const CONTACT_CACHE_KEY = 'marvarid_user_contact';
 
 function getInitialLanguage(): Language {
   try {
@@ -74,10 +96,69 @@ function getInitialAdminKey(): string {
   }
 }
 
+function getCachedContact(): { displayName?: string; phone?: string; defaultAddress?: string } {
+  try {
+    const raw = window.localStorage.getItem(CONTACT_CACHE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    return {
+      displayName: typeof parsed.displayName === 'string' ? parsed.displayName : undefined,
+      phone: typeof parsed.phone === 'string' ? parsed.phone : undefined,
+      defaultAddress: typeof parsed.defaultAddress === 'string' ? parsed.defaultAddress : undefined,
+    };
+  } catch {
+    return {};
+  }
+}
+
+function setCachedContact(contact: {
+  displayName: string;
+  phone: string;
+  defaultAddress: string;
+}): void {
+  try {
+    window.localStorage.setItem(CONTACT_CACHE_KEY, JSON.stringify(contact));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function getInitialRoute(): ActiveRoute {
+  if (typeof window === 'undefined') return 'storefront';
+  const params = new URLSearchParams(window.location.search);
+  if (window.location.hash === '#admin' || params.get('admin') === '1') {
+    return 'admin';
+  }
+  if (params.get('profile') === '1' || window.location.hash === '#profile') {
+    return 'profile';
+  }
+  return 'storefront';
+}
+
+function getInitialDeepLinkProductId(): string | null {
+  if (typeof window === 'undefined') return null;
+  const params = new URLSearchParams(window.location.search);
+  const queryProduct = params.get('product');
+  if (queryProduct) return queryProduct.trim();
+  const tgStart = getTelegramStartParam();
+  if (tgStart.startsWith('product_')) {
+    return tgStart.slice('product_'.length).trim();
+  }
+  return null;
+}
+
 export default function App() {
   const [lang, setLang] = useState<Language>(getInitialLanguage);
-  const [activeRoute, setActiveRoute] = useState<ActiveRoute>('storefront');
+  const [activeRoute, setActiveRoute] = useState<ActiveRoute>(getInitialRoute);
   const [selectedProductId, setSelectedProductId] = useState<string>(INITIAL_PRODUCTS[0].id);
+  const [pendingDeepLinkProductId, setPendingDeepLinkProductId] = useState<string | null>(
+    getInitialDeepLinkProductId,
+  );
+
+  // Auth state (Firebase Google Auth or Telegram Mini App verified session)
+  const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
+  const [userProfile, setUserProfile] = useState<AuthUserProfile | null>(null);
+  const [isSigningIn, setIsSigningIn] = useState(false);
 
   // Filters
   const [selectedCategory, setSelectedCategory] = useState<CategoryFilter>('All');
@@ -101,6 +182,8 @@ export default function App() {
   const [orders, setOrders] = useState<Order[]>(() =>
     CONFIGURED_API_URL !== '' ? [] : INITIAL_ORDERS,
   );
+  const [myOrders, setMyOrders] = useState<Order[]>([]);
+  const [isLoadingMyOrders, setIsLoadingMyOrders] = useState(false);
   const [promos, setPromos] = useState<PromoCode[]>(INITIAL_PROMOS);
   const [cart, setCart] = useState<CartItem[]>(() =>
     CONFIGURED_API_URL !== ''
@@ -111,6 +194,8 @@ export default function App() {
   // Drawers & Modals
   const [isBagOpen, setIsBagOpen] = useState(false);
   const [isSizeGuideOpen, setIsSizeGuideOpen] = useState(false);
+  const [isAssistantOpen, setIsAssistantOpen] = useState(false);
+  const [assistantProduct, setAssistantProduct] = useState<Product | null>(null);
   const [toast, setToast] = useState<ToastState | null>(null);
 
   const t = TRANSLATIONS[lang];
@@ -130,6 +215,74 @@ export default function App() {
     window.setTimeout(() => {
       setToast((current) => (current?.message === message ? null : current));
     }, 3200);
+  }, []);
+
+  // Initialize Telegram WebApp SDK + subscribe to Firebase Auth
+  useEffect(() => {
+    initTelegramWebApp();
+
+    if (isTelegramMiniApp()) {
+      const tgUser = getTelegramUser();
+      if (tgUser) {
+        const cached = getCachedContact();
+        const fullName = [tgUser.first_name, tgUser.last_name].filter(Boolean).join(' ').trim();
+        setUserProfile({
+          uid: `tg:${tgUser.id}`,
+          displayName: cached.displayName || fullName || tgUser.username || 'Telegram Customer',
+          email: '',
+          phone: cached.phone || '',
+          defaultAddress: cached.defaultAddress || '',
+          isAdmin: false,
+          provider: 'telegram',
+        });
+      }
+    }
+
+    const unsubscribe = subscribeAuthState(async (fbUser) => {
+      setFirebaseUser(fbUser);
+      if (!fbUser) {
+        // Restore Telegram profile if inside Mini App, otherwise signed out
+        if (isTelegramMiniApp()) {
+          const tgUser = getTelegramUser();
+          if (tgUser) {
+            const cached = getCachedContact();
+            const fullName = [tgUser.first_name, tgUser.last_name].filter(Boolean).join(' ').trim();
+            setUserProfile({
+              uid: `tg:${tgUser.id}`,
+              displayName: cached.displayName || fullName || tgUser.username || 'Telegram Customer',
+              email: '',
+              phone: cached.phone || '',
+              defaultAddress: cached.defaultAddress || '',
+              isAdmin: false,
+              provider: 'telegram',
+            });
+            return;
+          }
+        }
+        setUserProfile(null);
+        setMyOrders([]);
+        return;
+      }
+
+      const cached = getCachedContact();
+      const [contact, isAdmin] = await Promise.all([
+        syncUserProfileDoc(fbUser),
+        checkIsAdminInFirestore(fbUser),
+      ]);
+
+      setUserProfile({
+        uid: fbUser.uid,
+        displayName: contact.displayName || cached.displayName || fbUser.displayName || 'Customer',
+        email: fbUser.email ?? '',
+        photoURL: fbUser.photoURL ?? undefined,
+        phone: contact.phone || cached.phone || '',
+        defaultAddress: contact.defaultAddress || cached.defaultAddress || '',
+        isAdmin,
+        provider: 'google',
+      });
+    });
+
+    return () => unsubscribe();
   }, []);
 
   // Load initial catalog from Render/Supabase (explicit VITE_API_URL or same-origin Render host)
@@ -183,6 +336,17 @@ export default function App() {
     };
   }, [showToast]); // run once on mount; lang intentionally omitted to avoid refetching on language switch
 
+  // Resolve deep-linked product (?product=<id> or Telegram startapp=product_<id>)
+  useEffect(() => {
+    if (!pendingDeepLinkProductId || products.length === 0) return;
+    const target = products.find((p) => p.id === pendingDeepLinkProductId);
+    if (target) {
+      setSelectedProductId(target.id);
+      setActiveRoute('pdp');
+      setPendingDeepLinkProductId(null);
+    }
+  }, [pendingDeepLinkProductId, products]);
+
   const syncAdminData = useCallback(
     async (baseUrl: string, keyToUse: string, notifySuccess = false) => {
       setIsAdminSyncing(true);
@@ -222,7 +386,84 @@ export default function App() {
     if (activeRoute === 'admin' && apiBaseUrl !== null) {
       void syncAdminData(apiBaseUrl, adminKey);
     }
-  }, [activeRoute, apiBaseUrl, adminKey, syncAdminData]);
+  }, [activeRoute, apiBaseUrl, adminKey, userProfile?.uid, userProfile?.isAdmin, syncAdminData]);
+
+  const refreshMyOrders = useCallback(async () => {
+    if (!userProfile) {
+      setMyOrders([]);
+      return;
+    }
+    if (apiBaseUrl === null) {
+      setMyOrders(orders.filter((o) => o.userUid === userProfile.uid));
+      return;
+    }
+    setIsLoadingMyOrders(true);
+    try {
+      const list = await fetchMyOrdersApi(apiBaseUrl);
+      setMyOrders(list);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to load orders';
+      showToast(TRANSLATIONS[lang].toasts.syncError(msg), 'error');
+    } finally {
+      setIsLoadingMyOrders(false);
+    }
+  }, [userProfile, apiBaseUrl, orders, lang, showToast]);
+
+  // Load customer's orders when entering Profile route
+  useEffect(() => {
+    if (activeRoute === 'profile' && userProfile) {
+      void refreshMyOrders();
+    }
+  }, [activeRoute, userProfile, refreshMyOrders]);
+
+  const handleSignInGoogle = async () => {
+    if (isSigningIn) return;
+    setIsSigningIn(true);
+    try {
+      await signInWithGoogle();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      if (!msg.includes('popup-closed-by-user')) {
+        showToast(t.auth.signInFailed, 'error');
+      }
+    } finally {
+      setIsSigningIn(false);
+    }
+  };
+
+  const handleSignOut = async () => {
+    try {
+      await signOutGoogle();
+      if (activeRoute === 'admin') {
+        setActiveRoute('storefront');
+      }
+    } catch {
+      // ignore sign-out error
+    }
+  };
+
+  const handleSaveContact = async (contact: {
+    displayName: string;
+    phone: string;
+    defaultAddress: string;
+  }) => {
+    setCachedContact(contact);
+    setUserProfile((prev) =>
+      prev
+        ? {
+            ...prev,
+            displayName: contact.displayName || prev.displayName,
+            phone: contact.phone,
+            defaultAddress: contact.defaultAddress,
+          }
+        : prev,
+    );
+    const activeFbUser = auth.currentUser ?? firebaseUser;
+    if (activeFbUser) {
+      await saveUserContactDoc(activeFbUser, contact);
+    }
+    showToast(t.profile.profileSaved);
+  };
 
   const handleUnlockAdminKey = (key: string) => {
     setAdminKey(key);
@@ -299,9 +540,22 @@ export default function App() {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
+  const handleNavigateProfile = () => {
+    setActiveRoute('profile');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
   const handleNavigateAdmin = () => {
+    if (!userProfile?.isAdmin && apiBaseUrl === null && !adminKey) {
+      setNeedsAdminKey(true);
+    }
     setActiveRoute('admin');
     window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleOpenAssistant = (product?: Product | null) => {
+    setAssistantProduct(product ?? null);
+    setIsAssistantOpen(true);
   };
 
   // Cart handlers
@@ -364,6 +618,21 @@ export default function App() {
     );
   };
 
+  const restoreStockForOrder = useCallback((order: Order) => {
+    if (!order.items || order.items.length === 0) return;
+    setProducts((prev) =>
+      prev.map((product) => {
+        const matchingItems = order.items.filter((oi) => oi.productId === product.id);
+        if (matchingItems.length === 0) return product;
+        const nextSizes = { ...product.ageSizes };
+        for (const item of matchingItems) {
+          nextSizes[item.size] = (nextSizes[item.size] ?? 0) + item.quantity;
+        }
+        return { ...product, ageSizes: nextSizes };
+      }),
+    );
+  }, []);
+
   const handlePlaceOrder = async (payload: {
     customerName: string;
     phone: string;
@@ -398,6 +667,7 @@ export default function App() {
       );
 
       setOrders((prev) => [createdOrder, ...prev]);
+      setMyOrders((prev) => [createdOrder, ...prev]);
       setCart([]);
       showToast(t.toasts.orderCreated(createdOrder.id.slice(0, 8)));
       return createdOrder;
@@ -426,6 +696,7 @@ export default function App() {
 
     const newOrder: Order = {
       id: `MRV-${Math.floor(8500 + Math.random() * 1400)}`,
+      userUid: userProfile?.uid,
       customerName: payload.customerName,
       phone: payload.phone,
       deliveryMethod: payload.deliveryMethod,
@@ -452,9 +723,42 @@ export default function App() {
     );
 
     setOrders((prev) => [newOrder, ...prev]);
+    setMyOrders((prev) => [newOrder, ...prev]);
     setCart([]);
     showToast(t.toasts.orderCreated(newOrder.id));
     return newOrder;
+  };
+
+  const handleCancelMyOrder = async (orderId: string) => {
+    const target = myOrders.find((o) => o.id === orderId) ?? orders.find((o) => o.id === orderId);
+    if (!target || (target.status !== 'pending' && target.status !== 'processing')) {
+      return;
+    }
+
+    if (apiBaseUrl !== null) {
+      try {
+        const updated = await cancelMyOrderApi(apiBaseUrl, orderId);
+        setMyOrders((prev) => prev.map((o) => (o.id === orderId ? updated : o)));
+        setOrders((prev) => prev.map((o) => (o.id === orderId ? updated : o)));
+        restoreStockForOrder(target);
+        showToast(t.profile.orderCancelledToast(orderId.slice(0, 8)));
+      } catch (err) {
+        showToast(
+          t.toasts.syncError(err instanceof Error ? err.message : 'Cancel failed'),
+          'error',
+        );
+      }
+      return;
+    }
+
+    setMyOrders((prev) =>
+      prev.map((o) => (o.id === orderId ? { ...o, status: 'cancelled' } : o)),
+    );
+    setOrders((prev) =>
+      prev.map((o) => (o.id === orderId ? { ...o, status: 'cancelled' } : o)),
+    );
+    restoreStockForOrder(target);
+    showToast(t.profile.orderCancelledToast(orderId));
   };
 
   // Admin handlers
@@ -573,26 +877,48 @@ export default function App() {
     setOrders((prev) =>
       prev.map((o) => (o.id === orderId ? { ...o, status } : o)),
     );
+    setMyOrders((prev) =>
+      prev.map((o) => (o.id === orderId ? { ...o, status } : o)),
+    );
 
     if (apiBaseUrl !== null) {
       try {
         const updated = await updateAdminOrderStatus(apiBaseUrl, orderId, status, adminKey);
         setOrders((prev) => prev.map((o) => (o.id === orderId ? updated : o)));
+        setMyOrders((prev) => prev.map((o) => (o.id === orderId ? updated : o)));
+        if (
+          status === 'cancelled' &&
+          previous &&
+          previous.status !== 'cancelled' &&
+          previous.status !== 'refunded'
+        ) {
+          restoreStockForOrder(previous);
+        }
       } catch (err) {
         if (previous) {
           setOrders((prev) => prev.map((o) => (o.id === orderId ? previous : o)));
+          setMyOrders((prev) => prev.map((o) => (o.id === orderId ? previous : o)));
         }
         showToast(t.toasts.syncError(err instanceof Error ? err.message : 'Order update failed'), 'error');
         return;
       }
+    } else if (
+      status === 'cancelled' &&
+      previous &&
+      previous.status !== 'cancelled' &&
+      previous.status !== 'refunded'
+    ) {
+      restoreStockForOrder(previous);
     }
 
     const localizedStatus =
-      status === 'pending'
+      status === 'pending' || status === 'processing'
         ? t.admin.orderPending
         : status === 'paid'
         ? t.admin.orderPaid
-        : t.admin.orderShipped;
+        : status === 'shipped'
+        ? t.admin.orderShipped
+        : t.admin.orderCancelled;
     showToast(t.toasts.orderStatusUpdated(orderId.slice(0, 8), localizedStatus));
   };
 
@@ -642,6 +968,8 @@ export default function App() {
     }
   };
 
+  const demoNeedsAdminAuth = apiBaseUrl === null && !userProfile?.isAdmin && adminKey.trim() === '';
+
   return (
     <div className="min-h-screen flex flex-col bg-white text-zinc-900">
       <Navbar
@@ -649,10 +977,13 @@ export default function App() {
         activeRoute={activeRoute}
         activeCategory={selectedCategory}
         bagCount={bagCount}
+        user={userProfile}
         onChangeLang={setLang}
         onNavigateStorefront={handleNavigateStorefront}
+        onNavigateProfile={handleNavigateProfile}
         onNavigateAdmin={handleNavigateAdmin}
         onOpenBag={() => setIsBagOpen(true)}
+        onOpenAssistant={() => handleOpenAssistant(null)}
       />
 
       <main className="flex-1">
@@ -683,6 +1014,24 @@ export default function App() {
             onAddToBag={handleAddToBag}
             onOpenSizeGuide={() => setIsSizeGuideOpen(true)}
             onSelectProduct={handleOpenProduct}
+            onAskAi={(prod) => handleOpenAssistant(prod)}
+          />
+        )}
+
+        {activeRoute === 'profile' && (
+          <ProfileView
+            lang={lang}
+            user={userProfile}
+            orders={myOrders}
+            isLoadingOrders={isLoadingMyOrders}
+            isSigningIn={isSigningIn}
+            onSignInGoogle={handleSignInGoogle}
+            onSignOut={handleSignOut}
+            onSaveContact={handleSaveContact}
+            onCancelOrder={handleCancelMyOrder}
+            onRefreshOrders={refreshMyOrders}
+            onBrowseStore={() => handleNavigateStorefront('All')}
+            onOpenAdmin={userProfile?.isAdmin ? handleNavigateAdmin : undefined}
           />
         )}
 
@@ -694,9 +1043,10 @@ export default function App() {
             promos={promos}
             isLiveMode={isLiveMode}
             isSyncing={isAdminSyncing}
-            needsAdminKey={needsAdminKey}
+            needsAdminKey={apiBaseUrl !== null ? needsAdminKey : demoNeedsAdminAuth}
             adminKeyError={adminKeyError}
             onUnlockAdminKey={handleUnlockAdminKey}
+            onSignInGoogle={handleSignInGoogle}
             onRefreshAdmin={() => {
               if (apiBaseUrl !== null) {
                 void syncAdminData(apiBaseUrl, adminKey, true);
@@ -727,12 +1077,15 @@ export default function App() {
 
       <Footer
         lang={lang}
+        isAdmin={Boolean(userProfile?.isAdmin)}
         onSelectAge={(age) => {
           setSelectedAge(age);
           handleNavigateStorefront('All');
         }}
         onSelectCategory={(cat) => handleNavigateStorefront(cat)}
         onOpenSizeGuide={() => setIsSizeGuideOpen(true)}
+        onOpenProfile={handleNavigateProfile}
+        onOpenAssistant={() => handleOpenAssistant(null)}
         onOpenAdmin={handleNavigateAdmin}
       />
 
@@ -742,6 +1095,14 @@ export default function App() {
         cart={cart}
         products={products}
         promos={promos}
+        user={userProfile}
+        isSigningIn={isSigningIn}
+        onSignInGoogle={handleSignInGoogle}
+        onSaveContact={handleSaveContact}
+        onOpenAssistant={() => {
+          setIsBagOpen(false);
+          handleOpenAssistant(null);
+        }}
         onClose={() => setIsBagOpen(false)}
         onUpdateQty={handleUpdateQty}
         onRemoveItem={handleRemoveItem}
@@ -752,11 +1113,24 @@ export default function App() {
                 setOrders((prev) =>
                   prev.map((o) => (o.id === orderId ? { ...o, status: updated.status } : o)),
                 );
+                setMyOrders((prev) =>
+                  prev.map((o) => (o.id === orderId ? { ...o, status: updated.status } : o)),
+                );
                 return updated;
               }
             : undefined
         }
         onPlaceOrder={handlePlaceOrder}
+      />
+
+      <AssistantDrawer
+        lang={lang}
+        isOpen={isAssistantOpen}
+        apiBaseUrl={apiBaseUrl}
+        products={products}
+        contextProduct={assistantProduct}
+        onClearContextProduct={() => setAssistantProduct(null)}
+        onClose={() => setIsAssistantOpen(false)}
       />
 
       <SizeGuideModal

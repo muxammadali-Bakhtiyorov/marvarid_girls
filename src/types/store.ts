@@ -6,11 +6,22 @@ export type ProductCategory = string;
 
 export type ProductStatus = 'draft' | 'published' | 'archived';
 
-export type OrderStatus = 'pending' | 'paid' | 'shipped';
+export type OrderStatus = 'pending' | 'processing' | 'paid' | 'shipped' | 'cancelled' | 'refunded';
 
 export type PaymentProvider = 'Click' | 'Payme' | 'Uzum';
 
 export type DeliveryMethod = 'courier' | 'pickup';
+
+export interface AuthUserProfile {
+  uid: string;
+  email: string;
+  displayName: string;
+  photoURL?: string;
+  phone: string;
+  defaultAddress: string;
+  provider: 'google' | 'telegram';
+  isAdmin: boolean;
+}
 
 export interface Product {
   id: string;
@@ -58,6 +69,7 @@ export interface OrderItem {
 
 export interface Order {
   id: string;
+  userUid?: string;
   customerName: string;
   phone: string;
   deliveryMethod: DeliveryMethod;

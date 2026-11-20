@@ -94,6 +94,7 @@ import {
   PutObjectCommand,
   S3Client,
 } from '@aws-sdk/client-s3';
+import { GoogleGenAI } from '@google/genai';
 
 // =============================================================================
 // 1. CONFIGURATION
@@ -134,6 +135,19 @@ interface AppConfig {
   uzumCheckoutUrl: string | undefined;
   allowedOrigin: string | undefined;
   adminApiKey: string | undefined;
+  geminiApiKey: string | undefined;
+  miniAppUrl: string | undefined;
+  firebaseProjectId: string;
+  adminEmails: string[];
+}
+
+const DEFAULT_ADMIN_EMAIL = 'tashkentmuxammadali@gmail.com';
+const configuredAdminEmails = (optionalEnv('ADMIN_EMAILS') ?? '')
+  .split(',')
+  .map((e) => e.trim().toLowerCase())
+  .filter(Boolean);
+if (!configuredAdminEmails.includes(DEFAULT_ADMIN_EMAIL)) {
+  configuredAdminEmails.push(DEFAULT_ADMIN_EMAIL);
 }
 
 const config: AppConfig = {
@@ -156,12 +170,33 @@ const config: AppConfig = {
   uzumCheckoutUrl: optionalEnv('UZUM_CHECKOUT_URL'),
   allowedOrigin: optionalEnv('ALLOWED_ORIGIN'),
   adminApiKey: optionalEnv('ADMIN_API_KEY'),
+  geminiApiKey: optionalEnv('GEMINI_API_KEY'),
+  miniAppUrl: optionalEnv('MINI_APP_URL')?.replace(/\/+$/, ''),
+  firebaseProjectId:
+    optionalEnv('FIREBASE_PROJECT_ID') ?? 'seraphic-return-sq7xb',
+  adminEmails: configuredAdminEmails,
 };
 
 if (!config.r2PublicUrl) {
   console.warn(
     '[config] R2_PUBLIC_URL is not set. Stored image URLs will point at the ' +
       'private S3 endpoint and will NOT be publicly reachable. Set R2_PUBLIC_URL.',
+  );
+}
+if (!config.adminApiKey) {
+  console.warn(
+    '[security] ADMIN_API_KEY is NOT set! /api/admin/* endpoints are unprotected. ' +
+      'Set ADMIN_API_KEY in Render environment variables.',
+  );
+}
+if (!config.telegramWebhookSecret) {
+  console.warn(
+    '[security] TELEGRAM_WEBHOOK_SECRET is not set. Set it and re-register setWebhook.',
+  );
+}
+if (!config.allowedOrigin) {
+  console.warn(
+    '[security] ALLOWED_ORIGIN is not set; CORS will accept any browser origin.',
   );
 }
 
@@ -192,6 +227,24 @@ const r2 = new S3Client({
   },
   forcePathStyle: true,
 });
+
+const GEMINI_MODEL = 'gemini-4-hydrogen';
+const aiClient = config.geminiApiKey
+  ? new GoogleGenAI({
+      apiKey: config.geminiApiKey,
+      httpOptions: {
+        headers: {
+          'User-Agent': 'aistudio-build',
+        },
+      },
+    })
+  : null;
+
+if (!aiClient) {
+  console.warn(
+    '[ai] GEMINI_API_KEY is not set. /api/ai/ask and Telegram customer AI replies will use basic fallback.',
+  );
+}
 
 // =============================================================================
 // 3. SHARED TYPES & HELPERS
@@ -364,9 +417,10 @@ async function downloadTelegramFile(fileId: string): Promise<Buffer> {
 // =============================================================================
 
 const CAPTION_FORMAT_HELP =
-  'Отправьте фото (или альбом) — можно:\n' +
-  '• <b>Просто фото</b> или с короткой подписью (например: <code>Розовое худи 185к</code>) — я сам найду цену, категорию и спрошу, чего не хватает.\n' +
-  '• Или сразу в 1 строку:\n<code>Title | PriceUZS | 8-9y:qty, 10-11y:qty | Category</code>';
+  'Отправьте фото (или альбом) — можно писать свободно:\n' +
+  '• Например: <code>Pushti koylak 180 ming 12y 4 dona</code>\n' +
+  '• Или: <code>Розовое худи 185к все по 5</code>\n' +
+  '• Или отправьте <b>просто фото</b> — я сам спрошу название, цену, размеры и категорию.';
 
 const SIZE_LABEL_RE = /^\d{1,2}(?:-\d{1,2})?y$/i; // 8-9y, 10-11y, 14y
 
@@ -459,8 +513,18 @@ function inferCategoryFromText(text: string): string | undefined {
   return undefined;
 }
 
-function normalizeAgeLabel(raw: string): string {
-  const clean = raw.trim().toLowerCase();
+function mapAgeToStorefrontBucket(rawLabel: string): string {
+  const clean = rawLabel.trim().toLowerCase().replace(/(?:y|лет|yosh)$/i, '').trim();
+  if (clean === '8-9' || clean === '10-11' || clean === '12-13' || clean === '14-16') {
+    return `${clean}y`;
+  }
+  const single = Number(clean);
+  if (Number.isInteger(single)) {
+    if (single >= 6 && single <= 9) return '8-9y';
+    if (single === 10 || single === 11) return '10-11y';
+    if (single === 12 || single === 13) return '12-13y';
+    if (single >= 14 && single <= 18) return '14-16y';
+  }
   return clean.endsWith('y') ? clean : `${clean}y`;
 }
 
@@ -498,49 +562,8 @@ function smartExtractFields(
   const draft: PartialDraft = {};
   let working = text;
 
-  // 1. Extract "все по N" / "hammasi N" / "all N" (and "по N" when bot asked for sizes)
-  const allSizesMatch =
-    working.match(
-      /(?:все\s+размеры\s+по|вс[её]\s+по|hammasi|all(?:\s+sizes)?(?:\s+by)?)\s+(\d{1,3})\b/i,
-    ) ??
-    (expectedField === 'ageSizes'
-      ? working.match(/^(?:вс[её]\s*|по\s*)(\d{1,3})\b/i)
-      : null);
-  if (allSizesMatch) {
-    const qty = Number(allSizesMatch[1]);
-    draft.ageSizes = {
-      '8-9y': qty,
-      '10-11y': qty,
-      '12-13y': qty,
-      '14-16y': qty,
-    };
-    working = working.replace(allSizesMatch[0], ' ');
-  }
-
-  // 2. Extract explicit size:qty pairs (e.g. "8-9y:5", "10-11=3", "12-13 4")
-  const sizePairRe = /\b(8-9|10-11|12-13|14-16|\d{1,2})\s*y?\s*[:=\-]\s*(\d{1,3})\b/gi;
-  const extractedSizes: Record<string, number> = { ...(draft.ageSizes ?? {}) };
-  working = working.replace(sizePairRe, (_full, lbl: string, qtyStr: string) => {
-    extractedSizes[normalizeAgeLabel(lbl)] = Number(qtyStr);
-    return ' ';
-  });
-
-  // Also detect standalone standard age labels like "8-9y, 10-11y" (default qty 1 if none given)
-  const standaloneSizeRe = /\b(8-9y?|10-11y?|12-13y?|14-16y?)\b/gi;
-  working = working.replace(standaloneSizeRe, (_full, lbl: string) => {
-    const norm = normalizeAgeLabel(lbl);
-    if (!(norm in extractedSizes)) {
-      extractedSizes[norm] = 1;
-    }
-    return ' ';
-  });
-
-  if (Object.keys(extractedSizes).length > 0) {
-    draft.ageSizes = extractedSizes;
-  }
-
-  // 3. Extract price (supports "185к", "185 тыс", "185 000 сум", "185000", etc.)
-  const kPriceRe = /(\d+(?:[.,]\d+)?)\s*(?:к|k|тыс\.?|ming)\b/i;
+  // 1. Extract PRICE FIRST so "180 ming" is consumed cleanly before parsing size numbers
+  const kPriceRe = /(\d+(?:[.,]\d+)?)\s*(?:к|k|тыс\.?|ming|минг)\b/i;
   const kMatch = working.match(kPriceRe);
   if (kMatch) {
     const num = Number(kMatch[1].replace(',', '.'));
@@ -573,6 +596,69 @@ function smartExtractFields(
     }
   }
 
+  // 2. Extract "все по N" / "hammasidan N dona" / "barchasi N" / "all N"
+  const allSizesMatch =
+    working.match(
+      /(?:все\s+размеры\s+по|вс[её]\s+по|hammasi(?:dan)?|barchasi|all(?:\s+sizes)?(?:\s+by)?)\s+(\d{1,3})\s*(?:dona|ta|шт\.?|штук|pcs)?\b/i,
+    ) ??
+    (expectedField === 'ageSizes'
+      ? working.match(/^(?:вс[её]\s*|по\s*|hammasi\s*)(\d{1,3})\s*(?:dona|ta|шт\.?)?\b/i)
+      : null);
+  if (allSizesMatch) {
+    const qty = Number(allSizesMatch[1]);
+    draft.ageSizes = {
+      '8-9y': qty,
+      '10-11y': qty,
+      '12-13y': qty,
+      '14-16y': qty,
+    };
+    working = working.replace(allSizesMatch[0], ' ');
+  }
+
+  // 3. Extract explicit & natural space-separated size + qty pairs (e.g. "12y 4 dona", "8-9y:5", "10-11 3 ta")
+  const extractedSizes: Record<string, number> = { ...(draft.ageSizes ?? {}) };
+
+  const rangeSizePairRe =
+    /\b(8-9|10-11|12-13|14-16)\s*(?:y|лет|yosh)?\s*(?:[:=\-]|\s+)\s*(\d{1,3})\s*(?:dona|ta|шт\.?|штук|pcs)?\b/gi;
+  working = working.replace(rangeSizePairRe, (_full, lbl: string, qtyStr: string) => {
+    const bucket = mapAgeToStorefrontBucket(lbl);
+    extractedSizes[bucket] = Number(qtyStr);
+    return ' ';
+  });
+
+  const singleAgePairRe =
+    /\b(\d{1,2})\s*(?:y|лет|yosh)\s*(?:[:=\-]|\s+)\s*(\d{1,3})\s*(?:dona|ta|шт\.?|штук|pcs)?\b/gi;
+  working = working.replace(singleAgePairRe, (_full, lbl: string, qtyStr: string) => {
+    const bucket = mapAgeToStorefrontBucket(lbl);
+    extractedSizes[bucket] = Number(qtyStr);
+    return ' ';
+  });
+
+  const colonSinglePairRe =
+    /\b(\d{1,2})\s*[:=]\s*(\d{1,3})\s*(?:dona|ta|шт\.?|штук|pcs)?\b/gi;
+  working = working.replace(colonSinglePairRe, (_full, lbl: string, qtyStr: string) => {
+    const bucket = mapAgeToStorefrontBucket(lbl);
+    extractedSizes[bucket] = Number(qtyStr);
+    return ' ';
+  });
+
+  // Standalone age labels like "8-9y, 10-11y" or "12y" (default qty 1 if none given)
+  const standaloneSizeRe =
+    /\b(8-9|10-11|12-13|14-16)\s*(?:y|лет|yosh)?\b|\b(\d{1,2})\s*(?:y|лет|yosh)\b/gi;
+  working = working.replace(standaloneSizeRe, (_full, rangeLbl?: string, singleLbl?: string) => {
+    const lbl = rangeLbl ?? singleLbl ?? '';
+    if (!lbl) return ' ';
+    const bucket = mapAgeToStorefrontBucket(lbl);
+    if (!(bucket in extractedSizes)) {
+      extractedSizes[bucket] = 1;
+    }
+    return ' ';
+  });
+
+  if (Object.keys(extractedSizes).length > 0) {
+    draft.ageSizes = extractedSizes;
+  }
+
   // 4. Infer category from original text keywords
   const inferredCategory = inferCategoryFromText(text);
   if (inferredCategory) {
@@ -582,7 +668,10 @@ function smartExtractFields(
   // 5. Clean remaining text for product title
   if (expectedField !== 'priceUzs' && expectedField !== 'ageSizes') {
     const cleanedTitle = working
-      .replace(/\b(?:цена|стоимость|нархи|narxi|price|сум|сўм|sum|so['‘’]?m|uzs|размеры|размер)\b/gi, ' ')
+      .replace(
+        /\b(?:цена|стоимость|нархи|narxi|price|сум|сўм|sum|so['‘’]?m|uzs|размеры|размер|dona|ta|шт\.?|штук|pcs|yosh|лет)\b/gi,
+        ' ',
+      )
       .replace(/[|]+/g, ' ')
       .replace(/\s+/g, ' ')
       .replace(/^[\s,.:;\-–]+|[\s,.:;\-–]+$/g, '')
@@ -770,12 +859,12 @@ function buildPromptForField(field: DraftField): {
       return {
         prompt:
           '📏 <b>Какие размеры и количество есть в наличии?</b>\n' +
-          'Нажмите готовую кнопку или напишите, например: <code>8-9y:5, 10-11y:3</code>',
+          'Нажмите кнопку или напишите свободно: <code>12y 4 dona</code> или <code>8-9y 5, 10-11y 3</code>',
         replyMarkup: {
           keyboard: [
             [{ text: 'Все по 3' }, { text: 'Все по 5' }],
-            [{ text: '8-9y:3, 10-11y:4, 12-13y:3' }],
-            [{ text: '8-9y:2, 10-11y:2, 12-13y:2, 14-16y:2' }],
+            [{ text: '8-9y 3, 10-11y 4, 12-13y 3' }],
+            [{ text: '8-9y 2, 10-11y 2, 12-13y 2, 14-16y 2' }],
           ],
           resize_keyboard: true,
           one_time_keyboard: true,
@@ -1063,21 +1152,334 @@ function bufferAlbumPart(message: TgMessage, fileId: string): void {
   }, ALBUM_FLUSH_DELAY_MS);
 }
 
+// =============================================================================
+// 8B. GEMINI CATALOG AI & CUSTOMER HYBRID TELEGRAM BOT
+// =============================================================================
+
+let cachedCatalogSnapshot: { rows: ProductRow[]; fetchedAt: number } | null = null;
+
+async function getPublishedCatalogSnapshot(): Promise<ProductRow[]> {
+  const now = Date.now();
+  if (cachedCatalogSnapshot && now - cachedCatalogSnapshot.fetchedAt < 30_000) {
+    return cachedCatalogSnapshot.rows;
+  }
+  const { data, error } = await supabase
+    .from('products')
+    .select('id,title,price_uzs,age_sizes,category,images,status')
+    .eq('status', 'published')
+    .order('created_at', { ascending: false })
+    .limit(60);
+
+  if (error) {
+    return cachedCatalogSnapshot?.rows ?? [];
+  }
+  const rows = (data ?? []) as ProductRow[];
+  cachedCatalogSnapshot = { rows, fetchedAt: now };
+  return rows;
+}
+
+const STORE_KNOWLEDGE_PROMPT = `Store facts for Marvarid Girls (Tashkent, Uzbekistan, trendy girls' clothing ages 8–16):
+- Age sizes & height chart:
+  * 8-9y: height 128–137 cm
+  * 10-11y: height 138–149 cm
+  * 12-13y: height 150–160 cm
+  * 14-16y: height 161–170 cm
+  Tip: For hoodies, outerwear, or between heights, suggest sizing up.
+- Payments accepted: Payme, Click, Uzum. Customers sign in with Google on the website or use the Telegram Mini App to order and track their orders.
+- Unpaid orders (status pending or processing) can be cancelled in "My Profile & Orders" on the website/Mini App, which automatically restores stock.
+- Delivery: Yandex Delivery across Tashkent (paid by customer at Yandex rate) OR free local pickup in Shaykhantahur district near the Oncology Hospital.
+- Map pin: https://www.google.com/maps?q=41.347091,69.199376&ll=41.347091,69.199376&z=16
+- Promo codes: SCHOOL15 (15% off), MARVARID50 (50 000 UZS off orders over 200 000 UZS).
+- 14-day size exchange on unworn items with tags.`;
+
+async function askGeminiAssistant(params: {
+  question: string;
+  lang?: string;
+  catalog: Array<{
+    id: string;
+    title: string;
+    category: string;
+    priceUzs: number;
+    ageSizes: Record<string, number>;
+  }>;
+  focusedProduct?: Record<string, unknown> | null;
+  history?: Array<{ role: string; text: string }>;
+  imageBuffer?: Buffer;
+  imageMimeType?: string;
+  expectJsonMatch?: boolean;
+}): Promise<{ answer: string; matchedProductId: string | null }> {
+  if (!aiClient) {
+    throw new Error('GEMINI_API_KEY is not configured');
+  }
+
+  const catalogLines = params.catalog.slice(0, 50).map((item) => {
+    const sizes = Object.entries(item.ageSizes ?? {})
+      .map(([k, v]) => `${k}:${v}`)
+      .join(', ');
+    return `- [id=${item.id}] ${item.title} (${item.category}) | ${Number(
+      item.priceUzs,
+    ).toLocaleString('en-US')} UZS | Stock: ${sizes || 'check site'}`;
+  });
+
+  const focusedNote = params.focusedProduct
+    ? `\nCurrently viewed product: ${JSON.stringify(params.focusedProduct)}`
+    : '';
+
+  const historyText = Array.isArray(params.history)
+    ? params.history
+        .slice(-6)
+        .map(
+          (h) =>
+            `${h.role === 'user' ? 'Customer' : 'Assistant'}: ${String(h.text ?? '').slice(0, 400)}`,
+        )
+        .join('\n')
+    : '';
+
+  const langHint =
+    params.lang === 'uz'
+      ? 'Respond in Uzbek (Latin script) unless the customer wrote in Russian or English.'
+      : params.lang === 'en'
+      ? 'Respond in English unless the customer wrote in Russian or Uzbek.'
+      : 'Respond in the same language as the customer (Russian, Uzbek Latin, or English). Default to Russian if unclear.';
+
+  const jsonInstruction = params.expectJsonMatch
+    ? `\nReturn STRICT valid JSON only (no markdown fences) with keys:
+{"answer": "<friendly helpful reply in plain text, max 500 chars>", "matchedProductId": "<exact product id from [id=...] if customer asked about or sent a photo matching a catalog item, otherwise null>"}`
+    : '';
+
+  const systemInstruction = `You are the Marvarid Girls store assistant in Tashkent, Uzbekistan.
+${langHint}
+Be concise, warm, and accurate. Never invent stock numbers or prices not listed in the live catalog.
+If the customer sent a photo, compare it visually with the live catalog titles/categories and tell them the closest matching item(s), price in UZS, and available age sizes; if no exact match exists, state that honestly and invite them to browse the full Mini App catalog.
+
+${STORE_KNOWLEDGE_PROMPT}
+
+Live published catalog:
+${catalogLines.join('\n') || 'No published items currently.'}${focusedNote}${jsonInstruction}`;
+
+  const textPrompt = historyText
+    ? `${historyText}\nCustomer: ${params.question}`
+    : params.question;
+
+  const contents: unknown =
+    params.imageBuffer && params.imageBuffer.length > 0
+      ? [
+          {
+            role: 'user',
+            parts: [
+              { text: textPrompt },
+              {
+                inlineData: {
+                  mimeType: params.imageMimeType ?? 'image/jpeg',
+                  data: params.imageBuffer.toString('base64'),
+                },
+              },
+            ],
+          },
+        ]
+      : textPrompt;
+
+  const response = await aiClient.models.generateContent({
+    model: GEMINI_MODEL,
+    contents: contents as string,
+    config: {
+      systemInstruction,
+      ...(params.expectJsonMatch ? { responseMimeType: 'application/json' } : {}),
+    },
+  });
+
+  const rawText = response.text?.trim() ?? '';
+  if (params.expectJsonMatch && rawText) {
+    try {
+      const cleaned = rawText.replace(/^```json\s*|\s*```$/g, '').trim();
+      const parsed = JSON.parse(cleaned) as {
+        answer?: unknown;
+        matchedProductId?: unknown;
+      };
+      const answer =
+        typeof parsed.answer === 'string' && parsed.answer.trim() !== ''
+          ? parsed.answer.trim()
+          : rawText;
+      const matchedId =
+        typeof parsed.matchedProductId === 'string' &&
+        params.catalog.some((p) => p.id === parsed.matchedProductId)
+          ? parsed.matchedProductId
+          : null;
+      return { answer, matchedProductId: matchedId };
+    } catch {
+      return { answer: rawText, matchedProductId: null };
+    }
+  }
+
+  return { answer: rawText, matchedProductId: null };
+}
+
+const tgCustomerRateLimit = new Map<number, { count: number; resetAt: number }>();
+
+function checkTelegramCustomerLimit(userId: number): boolean {
+  const now = Date.now();
+  const windowMs = 10 * 60 * 1000;
+  const maxMsgs = 15;
+  const entry = tgCustomerRateLimit.get(userId);
+  if (!entry || now > entry.resetAt) {
+    if (tgCustomerRateLimit.size > 5000) tgCustomerRateLimit.clear();
+    tgCustomerRateLimit.set(userId, { count: 1, resetAt: now + windowMs });
+    return true;
+  }
+  entry.count += 1;
+  return entry.count <= maxMsgs;
+}
+
+function buildMiniAppReplyMarkup(productId?: string | null): Record<string, unknown> | undefined {
+  if (!config.miniAppUrl || !config.miniAppUrl.startsWith('https://')) {
+    return undefined;
+  }
+  const url = productId
+    ? `${config.miniAppUrl}?product=${encodeURIComponent(productId)}`
+    : config.miniAppUrl;
+  return {
+    inline_keyboard: [
+      [
+        {
+          text: productId ? '🛍 Открыть модель в магазине' : '🛍 Открыть магазин Marvarid Girls',
+          web_app: { url },
+        },
+      ],
+    ],
+  };
+}
+
+async function handleTelegramCustomerMessage(message: TgMessage): Promise<void> {
+  if (!message.from) return;
+  const chatId = message.chat.id;
+  const userId = message.from.id;
+  const text = (message.text ?? message.caption ?? '').trim();
+
+  if (text.startsWith('/start') || text.startsWith('/help')) {
+    const startArg = text.split(/\s+/)[1] ?? '';
+    const deepLinkProductId = startArg.startsWith('product_')
+      ? startArg.slice('product_'.length).trim()
+      : null;
+
+    await sendTelegramMessage(
+      chatId,
+      [
+        '👋 <b>Добро пожаловать в Marvarid Girls!</b>',
+        '',
+        'Я помогу узнать цену, подобрать размер на рост 8–16 лет или найти модель по фото.',
+        '• Отправьте <b>фото</b> или напишите вопрос (например: <i>Сколько стоит худи на 12 лет?</i>)',
+        '• Либо откройте весь каталог в мини-приложении по кнопке ниже 👇',
+      ].join('\n'),
+      buildMiniAppReplyMarkup(deepLinkProductId),
+    );
+    return;
+  }
+
+  if (!checkTelegramCustomerLimit(userId)) {
+    await sendTelegramMessage(
+      chatId,
+      '⏳ Слишком много сообщений подряд. Пожалуйста, подождите пару минут или откройте каталог напрямую.',
+      buildMiniAppReplyMarkup(),
+    );
+    return;
+  }
+
+  let imageBuffer: Buffer | undefined;
+  if (message.photo && message.photo.length > 0) {
+    const best = largestPhoto(message.photo);
+    if (best) {
+      try {
+        imageBuffer = await downloadTelegramFile(best.file_id);
+      } catch (err) {
+        console.error('[telegram-customer] photo download failed:', err);
+      }
+    }
+  }
+
+  if (!text && !imageBuffer) return;
+
+  const snapshot = await getPublishedCatalogSnapshot();
+  const catalog = snapshot.map((p) => ({
+    id: p.id,
+    title: p.title,
+    category: p.category,
+    priceUzs: Number(p.price_uzs),
+    ageSizes: p.age_sizes ?? {},
+  }));
+
+  if (aiClient) {
+    try {
+      const result = await askGeminiAssistant({
+        question:
+          text ||
+          'Customer sent a photo of an outfit. Identify if it matches anything in our live catalog, share the price in UZS and available age sizes, or invite them to browse our catalog.',
+        lang: message.from.language_code === 'uz' ? 'uz' : 'ru',
+        catalog,
+        imageBuffer,
+        imageMimeType: 'image/jpeg',
+        expectJsonMatch: true,
+      });
+
+      await sendTelegramMessage(
+        chatId,
+        escapeHtml(result.answer),
+        buildMiniAppReplyMarkup(result.matchedProductId),
+      );
+      return;
+    } catch (err) {
+      console.error('[telegram-customer] Gemini reply failed:', err);
+    }
+  }
+
+  // Fallback without Gemini: keyword match against live Supabase catalog
+  const q = text.toLowerCase();
+  const matches = catalog.filter(
+    (item) =>
+      q !== '' &&
+      (item.title.toLowerCase().includes(q) || item.category.toLowerCase().includes(q)),
+  );
+
+  if (matches.length > 0) {
+    const top = matches.slice(0, 3);
+    const lines = top.map((m) => {
+      const sizes = Object.entries(m.ageSizes)
+        .filter(([, qty]) => qty > 0)
+        .map(([sz, qty]) => `${sz} (${qty})`)
+        .join(', ');
+      return `• <b>${escapeHtml(m.title)}</b> — ${formatUzsTg(m.priceUzs)}${
+        sizes ? ` · Размеры: ${escapeHtml(sizes)}` : ''
+      }`;
+    });
+    await sendTelegramMessage(
+      chatId,
+      lines.join('\n'),
+      buildMiniAppReplyMarkup(top[0]?.id),
+    );
+    return;
+  }
+
+  await sendTelegramMessage(
+    chatId,
+    '🛍 Все актуальные цены, фото и размеры доступны в нашем каталоге по кнопке ниже.\n📍 Самовывоз: Шайхантахурский р-н, возле Онкологической больницы.',
+    buildMiniAppReplyMarkup(),
+  );
+}
+
 /** Processes a single Telegram update (runs after we've already replied 200). */
 async function handleTelegramUpdate(update: TgUpdate): Promise<void> {
   const message = update.message;
   if (!message || !message.from) return;
+  if (message.chat.type !== 'private') return;
 
-  // --- Authorization: only the configured admin, only in a private chat ------
+  // Non-admin customers get AI concierge + Mini App hybrid storefront experience
   if (String(message.from.id) !== config.adminTelegramId) {
-    console.warn(`[telegram] ignored message from non-admin ${message.from.id}`);
+    await handleTelegramCustomerMessage(message);
     return;
   }
-  if (message.chat.type !== 'private') return;
 
   const chatId = message.chat.id;
 
-  // --- Text messages & Q&A replies -------------------------------------------
+  // --- Text messages & Q&A replies (Admin) -----------------------------------
   if (!message.photo || message.photo.length === 0) {
     const text = message.text ?? '';
     if (text.startsWith('/start') || text.startsWith('/help')) {
@@ -1101,7 +1503,7 @@ async function handleTelegramUpdate(update: TgUpdate): Promise<void> {
     return;
   }
 
-  // --- Photo(s) ---------------------------------------------------------------
+  // --- Photo(s) (Admin) ------------------------------------------------------
   const best = largestPhoto(message.photo);
   if (!best) return;
 
@@ -1116,7 +1518,7 @@ async function handleTelegramUpdate(update: TgUpdate): Promise<void> {
 // 9. PAYMENTS (Payme JSON-RPC + Click) — stub implementation
 // =============================================================================
 
-type OrderStatus = 'pending' | 'processing' | 'paid' | 'cancelled' | 'refunded';
+type OrderStatus = 'pending' | 'processing' | 'paid' | 'shipped' | 'cancelled' | 'refunded';
 
 interface OrderRow {
   id: string;
@@ -1128,11 +1530,45 @@ interface OrderRow {
   payment_perform_time: number | null;
   payment_cancel_time: number | null;
   payment_reason: number | null;
+  user_uid?: string | null;
+  items?: unknown;
 }
 
 const ORDER_COLUMNS =
   'id,total_uzs,status,payment_provider,payment_transaction_id,' +
   'payment_create_time,payment_perform_time,payment_cancel_time,payment_reason';
+
+async function restoreStockForOrderItems(rawItems: unknown): Promise<void> {
+  if (!Array.isArray(rawItems) || rawItems.length === 0) return;
+  const items = rawItems
+    .filter(isRecord)
+    .map((item) => ({
+      productId: String(item.productId ?? ''),
+      size: String(item.size ?? '').toLowerCase(),
+      quantity: Math.max(0, Math.floor(Number(item.quantity ?? 0))),
+    }))
+    .filter((i) => i.productId !== '' && i.size !== '' && i.quantity > 0);
+
+  if (items.length === 0) return;
+
+  const productIds = [...new Set(items.map((i) => i.productId))];
+  const { data: prodRows } = await supabase
+    .from('products')
+    .select('id,age_sizes')
+    .in('id', productIds);
+
+  if (!Array.isArray(prodRows)) return;
+
+  for (const row of prodRows as Array<{ id: string; age_sizes: Record<string, number> | null }>) {
+    const nextSizes: Record<string, number> = { ...(row.age_sizes ?? {}) };
+    for (const item of items) {
+      if (item.productId === row.id) {
+        nextSizes[item.size] = Math.max(0, Number(nextSizes[item.size] ?? 0) + item.quantity);
+      }
+    }
+    await supabase.from('products').update({ age_sizes: nextSizes }).eq('id', row.id);
+  }
+}
 
 /** Fetches an order by id; returns null if not found / malformed id. */
 async function findOrderById(orderId: string): Promise<OrderRow | null> {
@@ -1576,9 +2012,18 @@ async function handleClick(body: ClickBody): Promise<Record<string, unknown>> {
 // =============================================================================
 
 const app = express();
+app.set('trust proxy', 1); // Render sits behind a reverse proxy
 app.disable('x-powered-by');
 app.use(express.json({ limit: '2mb' })); // Telegram + Payme (JSON)
 app.use(express.urlencoded({ extended: false, limit: '1mb' })); // Click (form-encoded)
+
+// Baseline HTTP security headers
+app.use((_req: Request, res: Response, next: NextFunction) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('X-Frame-Options', 'DENY');
+  next();
+});
 
 // CORS for Vercel frontend & local dev
 app.use((req: Request, res: Response, next: NextFunction) => {
@@ -1600,7 +2045,10 @@ app.use((req: Request, res: Response, next: NextFunction) => {
     res.setHeader('Access-Control-Allow-Origin', '*');
   }
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, DELETE, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, x-admin-key');
+  res.setHeader(
+    'Access-Control-Allow-Headers',
+    'Content-Type, Authorization, x-admin-key, X-Telegram-Init-Data',
+  );
   if (req.method === 'OPTIONS') {
     res.status(204).end();
     return;
@@ -1608,20 +2056,226 @@ app.use((req: Request, res: Response, next: NextFunction) => {
   next();
 });
 
-/** Admin auth guard: enforced when ADMIN_API_KEY env var is set. */
-const requireAdmin: RequestHandler = (req, res, next) => {
-  if (!config.adminApiKey) {
+// Simple bounded in-memory IP rate limiter
+function createRateLimiter(windowMs: number, maxHits: number): RequestHandler {
+  const hits = new Map<string, { count: number; resetAt: number }>();
+  return (req, res, next) => {
+    const ip = req.ip || req.socket.remoteAddress || 'unknown';
+    const now = Date.now();
+    const entry = hits.get(ip);
+    if (!entry || now > entry.resetAt) {
+      if (hits.size > 5000) hits.clear();
+      hits.set(ip, { count: 1, resetAt: now + windowMs });
+      next();
+      return;
+    }
+    entry.count += 1;
+    if (entry.count > maxHits) {
+      res.status(429).json({ ok: false, error: 'Too many requests. Please try again later.' });
+      return;
+    }
     next();
-    return;
+  };
+}
+
+const orderCreateLimiter = createRateLimiter(10 * 60 * 1000, 10);
+const orderLookupLimiter = createRateLimiter(5 * 60 * 1000, 60);
+const aiAskLimiter = createRateLimiter(5 * 60 * 1000, 30);
+const failedAdminAuthMap = new Map<string, { fails: number; resetAt: number }>();
+
+// =============================================================================
+// AUTHENTICATION HELPERS (Firebase Google ID Tokens & Telegram Mini App InitData)
+// =============================================================================
+
+interface VerifiedUser {
+  uid: string;
+  email: string | null;
+  emailVerified: boolean;
+  provider: 'google' | 'telegram';
+}
+
+let googleCertsCache: { certs: Record<string, string>; expiresAt: number } | null = null;
+
+async function getFirebasePublicCerts(): Promise<Record<string, string>> {
+  const now = Date.now();
+  if (googleCertsCache && now < googleCertsCache.expiresAt) {
+    return googleCertsCache.certs;
   }
-  const headerKey = req.header('x-admin-key') ?? '';
-  const bearer = req.header('authorization') ?? '';
-  const token = bearer.startsWith('Bearer ') ? bearer.slice(7).trim() : headerKey.trim();
-  if (!token || !safeEqual(token, config.adminApiKey)) {
-    res.status(401).json({ ok: false, error: 'Unauthorized: invalid admin key' });
-    return;
+  const res = await fetch(
+    'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com',
+    { signal: AbortSignal.timeout(10_000) },
+  );
+  if (!res.ok) {
+    throw new Error(`Failed to fetch Firebase public certs: HTTP ${res.status}`);
   }
-  next();
+  const certs = (await res.json()) as Record<string, string>;
+  const cacheControl = res.headers.get('cache-control') ?? '';
+  const maxAgeMatch = cacheControl.match(/max-age=(\d+)/i);
+  const ttlMs = maxAgeMatch ? Number(maxAgeMatch[1]) * 1000 : 3600_000;
+  googleCertsCache = { certs, expiresAt: now + Math.max(60_000, ttlMs) };
+  return certs;
+}
+
+async function verifyFirebaseIdToken(idToken: string): Promise<VerifiedUser | null> {
+  const parts = idToken.split('.');
+  if (parts.length !== 3) return null;
+  const [headerB64, payloadB64, sigB64] = parts;
+
+  try {
+    const header = JSON.parse(Buffer.from(headerB64, 'base64url').toString('utf8')) as {
+      alg?: string;
+      kid?: string;
+    };
+    const payload = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8')) as {
+      aud?: string;
+      iss?: string;
+      sub?: string;
+      exp?: number;
+      iat?: number;
+      email?: string;
+      email_verified?: boolean;
+    };
+
+    if (header.alg !== 'RS256' || !header.kid) return null;
+    if (payload.aud !== config.firebaseProjectId) return null;
+    if (payload.iss !== `https://securetoken.google.com/${config.firebaseProjectId}`) return null;
+    if (!payload.sub || typeof payload.sub !== 'string') return null;
+
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (typeof payload.exp !== 'number' || payload.exp <= nowSec - 30) return null;
+    if (typeof payload.iat !== 'number' || payload.iat > nowSec + 300) return null;
+
+    const certs = await getFirebasePublicCerts();
+    const cert = certs[header.kid];
+    if (!cert) return null;
+
+    const verifier = crypto.createVerify('RSA-SHA256');
+    verifier.update(`${headerB64}.${payloadB64}`);
+    verifier.end();
+    const ok = verifier.verify(cert, sigB64, 'base64url');
+    if (!ok) return null;
+
+    return {
+      uid: payload.sub,
+      email: typeof payload.email === 'string' ? payload.email : null,
+      emailVerified: Boolean(payload.email_verified),
+      provider: 'google',
+    };
+  } catch {
+    return null;
+  }
+}
+
+function verifyTelegramWebAppInitData(initData: string): VerifiedUser | null {
+  try {
+    const params = new URLSearchParams(initData);
+    const hash = params.get('hash');
+    const authDate = Number(params.get('auth_date') ?? 0);
+    if (!hash || !Number.isFinite(authDate) || authDate <= 0) return null;
+
+    const ageSec = Math.floor(Date.now() / 1000) - authDate;
+    if (ageSec > 86_400 || ageSec < -300) return null;
+
+    const pairs: string[] = [];
+    for (const [k, v] of params.entries()) {
+      if (k !== 'hash') pairs.push(`${k}=${v}`);
+    }
+    pairs.sort();
+    const dataCheckString = pairs.join('\n');
+
+    const secretKey = crypto
+      .createHmac('sha256', 'WebAppData')
+      .update(config.telegramBotToken)
+      .digest();
+    const computedHash = crypto
+      .createHmac('sha256', secretKey)
+      .update(dataCheckString)
+      .digest('hex');
+
+    if (!safeEqual(computedHash, hash.toLowerCase())) return null;
+
+    const rawUser = params.get('user');
+    if (!rawUser) return null;
+    const tgUser = JSON.parse(rawUser) as { id?: number | string };
+    if (!tgUser.id) return null;
+
+    return {
+      uid: `tg:${tgUser.id}`,
+      email: null,
+      emailVerified: false,
+      provider: 'telegram',
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function extractVerifiedUser(req: Request): Promise<VerifiedUser | null> {
+  const authHeader = req.header('authorization') ?? '';
+  if (authHeader.startsWith('Bearer ')) {
+    const token = authHeader.slice(7).trim();
+    if (token) {
+      const fbUser = await verifyFirebaseIdToken(token);
+      if (fbUser) return fbUser;
+    }
+  }
+  const tgInitData = req.header('x-telegram-init-data') ?? '';
+  if (tgInitData.trim() !== '') {
+    const tgUser = verifyTelegramWebAppInitData(tgInitData.trim());
+    if (tgUser) return tgUser;
+  }
+  return null;
+}
+
+/** Admin auth guard: allows verified admin Google token (email in ADMIN_EMAILS) or ADMIN_API_KEY, with brute-force lockout. */
+const requireAdmin: RequestHandler = (req, res, next) => {
+  void (async () => {
+    const ip = req.ip || req.socket.remoteAddress || 'unknown';
+    const now = Date.now();
+    const lockout = failedAdminAuthMap.get(ip);
+    if (lockout && now <= lockout.resetAt && lockout.fails >= 10) {
+      res.status(429).json({ ok: false, error: 'Too many invalid attempts. Try again in 15 minutes.' });
+      return;
+    }
+
+    // 1. Check static ADMIN_API_KEY via x-admin-key or Bearer
+    const headerKey = (req.header('x-admin-key') ?? '').trim();
+    const bearer = req.header('authorization') ?? '';
+    const bearerToken = bearer.startsWith('Bearer ') ? bearer.slice(7).trim() : '';
+
+    if (config.adminApiKey) {
+      const keyCandidate = headerKey || bearerToken;
+      if (keyCandidate && safeEqual(keyCandidate, config.adminApiKey)) {
+        failedAdminAuthMap.delete(ip);
+        next();
+        return;
+      }
+    }
+
+    // 2. Check verified Firebase ID token for authorized admin email
+    if (bearerToken) {
+      const verifiedUser = await verifyFirebaseIdToken(bearerToken);
+      if (
+        verifiedUser &&
+        verifiedUser.email &&
+        verifiedUser.emailVerified &&
+        config.adminEmails.includes(verifiedUser.email.toLowerCase())
+      ) {
+        failedAdminAuthMap.delete(ip);
+        next();
+        return;
+      }
+    }
+
+    // 3. Backwards compatibility only if neither ADMIN_API_KEY nor auth header is configured? Never bypass once adminEmails exists — require admin auth!
+    if (failedAdminAuthMap.size > 5000) failedAdminAuthMap.clear();
+    if (!lockout || now > lockout.resetAt) {
+      failedAdminAuthMap.set(ip, { fails: 1, resetAt: now + 15 * 60 * 1000 });
+    } else {
+      lockout.fails += 1;
+    }
+    res.status(401).json({ ok: false, error: 'Unauthorized: admin authentication required' });
+  })().catch(next);
 };
 
 const DEFAULT_PROMOS = [
@@ -1689,21 +2343,42 @@ app.get(
   }),
 );
 
-/** Public checkout: creates a pending order in Supabase and deducts stock. */
+/** Authenticated checkout: creates a pending order in Supabase tied to the verified user and deducts stock. */
 app.post(
   '/api/orders',
+  orderCreateLimiter,
   asyncHandler(async (req, res) => {
+    const verifiedUser = await extractVerifiedUser(req);
+    if (!verifiedUser) {
+      res.status(401).json({ ok: false, error: 'Please sign in with Google or Telegram to place an order.' });
+      return;
+    }
+
     const body = isRecord(req.body) ? req.body : {};
-    const customerName = typeof body.customerName === 'string' ? body.customerName.trim() : '';
-    const phone = typeof body.phone === 'string' ? body.phone.trim() : '';
+    const customerName = typeof body.customerName === 'string' ? body.customerName.trim().slice(0, 120) : '';
+    const phone = typeof body.phone === 'string' ? body.phone.trim().slice(0, 30) : '';
     const deliveryMethod = body.deliveryMethod === 'pickup' ? 'pickup' : 'courier';
-    const address = typeof body.address === 'string' ? body.address.trim() : '';
+    const address = typeof body.address === 'string' ? body.address.trim().slice(0, 300) : '';
     const paymentProvider = typeof body.paymentProvider === 'string' ? body.paymentProvider : 'Click';
-    const promoCode = typeof body.promoCode === 'string' ? body.promoCode.trim().toUpperCase() : undefined;
+    const promoCode = typeof body.promoCode === 'string' ? body.promoCode.trim().toUpperCase().slice(0, 40) : undefined;
     const rawItems = Array.isArray(body.items) ? body.items : [];
 
-    if (rawItems.length === 0) {
-      res.status(400).json({ ok: false, error: 'Cart is empty' });
+    const phoneDigits = phone.replace(/\D/g, '');
+    if (customerName.length < 2) {
+      res.status(400).json({ ok: false, error: 'Please enter a valid customer name' });
+      return;
+    }
+    if (phoneDigits.length < 9 || phoneDigits.length > 15) {
+      res.status(400).json({ ok: false, error: 'Please enter a valid phone number' });
+      return;
+    }
+    if (deliveryMethod === 'courier' && address.length < 5) {
+      res.status(400).json({ ok: false, error: 'Please enter a delivery address' });
+      return;
+    }
+
+    if (rawItems.length === 0 || rawItems.length > 30) {
+      res.status(400).json({ ok: false, error: 'Cart is empty or exceeds item limit' });
       return;
     }
 
@@ -1712,9 +2387,21 @@ app.post(
       .map((item) => ({
         productId: String(item.productId ?? ''),
         size: String(item.size ?? '').toLowerCase(),
-        quantity: Math.max(1, Math.floor(Number(item.quantity ?? 1))),
+        quantity: Math.floor(Number(item.quantity ?? 0)),
       }))
-      .filter((item) => item.productId !== '' && item.size !== '');
+      .filter(
+        (item) =>
+          item.productId !== '' &&
+          item.size !== '' &&
+          Number.isFinite(item.quantity) &&
+          item.quantity >= 1 &&
+          item.quantity <= 50,
+      );
+
+    if (requestedItems.length === 0) {
+      res.status(400).json({ ok: false, error: 'Invalid cart items' });
+      return;
+    }
 
     const productIds = [...new Set(requestedItems.map((i) => i.productId))];
     const { data: dbProducts, error: prodErr } = await supabase
@@ -1792,18 +2479,23 @@ app.post(
     const deliveryFeeUzs = 0;
     const totalUzs = Math.max(0, subtotalUzs - discountUzs + deliveryFeeUzs);
 
-    // Insert order (gracefully fallback if extended columns haven't been migrated yet)
-    const fullPayload = {
+    const legacyPayload = {
       total_uzs: totalUzs,
       status: 'pending',
       payment_provider: paymentProvider.toLowerCase(),
-      customer_name: customerName || 'Customer',
+      customer_name: customerName,
       phone,
       delivery_method: deliveryMethod,
       address,
       promo_code: promoCode ?? null,
       discount_uzs: discountUzs,
       items: verifiedItems,
+    };
+
+    const fullPayload = {
+      ...legacyPayload,
+      user_uid: verifiedUser.uid,
+      user_email: verifiedUser.email,
     };
 
     let insertedOrder: Record<string, unknown> | null = null;
@@ -1814,21 +2506,34 @@ app.post(
       .single();
 
     if (orderErr) {
-      // Fallback to minimal schema from initial SQL if extended columns don't exist
-      const { data: fallbackOrder, error: fallbackErr } = await supabase
+      // Fallback 1: without user_uid / user_email if not migrated yet
+      const { data: legacyData, error: legacyErr } = await supabase
         .from('orders')
-        .insert({
-          total_uzs: totalUzs,
-          status: 'pending',
-          payment_provider: paymentProvider.toLowerCase(),
-        })
+        .insert(legacyPayload)
         .select('*')
         .single();
 
-      if (fallbackErr || !fallbackOrder) {
-        throw new Error(`Supabase order insert failed: ${fallbackErr?.message ?? orderErr.message}`);
+      if (!legacyErr && legacyData) {
+        insertedOrder = legacyData as Record<string, unknown>;
+      } else {
+        // Fallback 2: minimal initial SQL schema
+        const { data: fallbackOrder, error: fallbackErr } = await supabase
+          .from('orders')
+          .insert({
+            total_uzs: totalUzs,
+            status: 'pending',
+            payment_provider: paymentProvider.toLowerCase(),
+          })
+          .select('*')
+          .single();
+
+        if (fallbackErr || !fallbackOrder) {
+          throw new Error(
+            `Supabase order insert failed: ${fallbackErr?.message ?? orderErr.message}`,
+          );
+        }
+        insertedOrder = fallbackOrder as Record<string, unknown>;
       }
-      insertedOrder = fallbackOrder as Record<string, unknown>;
     } else {
       insertedOrder = orderData as Record<string, unknown>;
     }
@@ -1847,6 +2552,7 @@ app.post(
         .eq('id', prod.id);
       prod.age_sizes = updatedSizes;
     }
+    cachedCatalogSnapshot = null;
 
     const orderId = String(insertedOrder.id ?? '');
     const providerKey = paymentProvider.toLowerCase();
@@ -1879,7 +2585,7 @@ app.post(
       ok: true,
       order: {
         ...insertedOrder,
-        customer_name: insertedOrder.customer_name ?? (customerName || 'Customer'),
+        customer_name: insertedOrder.customer_name ?? customerName,
         phone: insertedOrder.phone ?? phone,
         delivery_method: insertedOrder.delivery_method ?? deliveryMethod,
         address: insertedOrder.address ?? address,
@@ -1892,9 +2598,171 @@ app.post(
   }),
 );
 
-/** Public order payment status check. */
+/** Authenticated customer: list orders belonging to the signed-in Google/Telegram user. */
+app.get(
+  '/api/my/orders',
+  orderLookupLimiter,
+  asyncHandler(async (req, res) => {
+    const verifiedUser = await extractVerifiedUser(req);
+    if (!verifiedUser) {
+      res.status(401).json({ ok: false, error: 'Sign in required' });
+      return;
+    }
+
+    const { data, error } = await supabase
+      .from('orders')
+      .select('*')
+      .eq('user_uid', verifiedUser.uid)
+      .order('created_at', { ascending: false })
+      .limit(50);
+
+    if (error) {
+      if (error.message.includes('user_uid')) {
+        res.status(200).json({ ok: true, orders: [] });
+        return;
+      }
+      throw new Error(`Supabase user orders query failed: ${error.message}`);
+    }
+    res.status(200).json({ ok: true, orders: data ?? [] });
+  }),
+);
+
+/** Authenticated customer: cancel an unpaid order and restore product stock. */
+app.post(
+  '/api/my/orders/:id/cancel',
+  orderLookupLimiter,
+  asyncHandler(async (req, res) => {
+    const verifiedUser = await extractVerifiedUser(req);
+    if (!verifiedUser) {
+      res.status(401).json({ ok: false, error: 'Sign in required' });
+      return;
+    }
+
+    const orderId = String(req.params.id ?? '').trim();
+    const { data: existing, error: lookupErr } = await supabase
+      .from('orders')
+      .select('*')
+      .eq('id', orderId)
+      .maybeSingle();
+
+    if (lookupErr) {
+      if (lookupErr.code === '22P02') {
+        res.status(404).json({ ok: false, error: 'Order not found' });
+        return;
+      }
+      throw new Error(`Supabase order lookup failed: ${lookupErr.message}`);
+    }
+
+    if (!existing) {
+      res.status(404).json({ ok: false, error: 'Order not found' });
+      return;
+    }
+
+    const row = existing as OrderRow;
+    if (row.user_uid && row.user_uid !== verifiedUser.uid) {
+      res.status(403).json({ ok: false, error: 'You cannot cancel another customer order' });
+      return;
+    }
+    if (row.status !== 'pending' && row.status !== 'processing') {
+      res.status(409).json({ ok: false, error: 'Only unpaid orders can be cancelled' });
+      return;
+    }
+
+    const { data: updated, error: updateErr } = await supabase
+      .from('orders')
+      .update({
+        status: 'cancelled',
+        payment_cancel_time: Date.now(),
+      })
+      .eq('id', orderId)
+      .in('status', ['pending', 'processing'])
+      .select('*')
+      .maybeSingle();
+
+    if (updateErr || !updated) {
+      res.status(409).json({ ok: false, error: 'Order could not be cancelled (status changed)' });
+      return;
+    }
+
+    await restoreStockForOrderItems(row.items);
+    cachedCatalogSnapshot = null;
+
+    res.status(200).json({ ok: true, order: updated });
+  }),
+);
+
+/** Storefront & Telegram Mini App AI Product Advisor & Troubleshooting endpoint. */
+app.post(
+  '/api/ai/ask',
+  aiAskLimiter,
+  asyncHandler(async (req, res) => {
+    const body = isRecord(req.body) ? req.body : {};
+    const question =
+      typeof body.question === 'string' ? body.question.trim().slice(0, 1000) : '';
+    const lang = body.lang === 'uz' || body.lang === 'en' ? body.lang : 'ru';
+    const focusedProduct = isRecord(body.product) ? body.product : null;
+    const history = Array.isArray(body.history)
+      ? body.history
+          .filter(isRecord)
+          .map((h) => ({
+            role: String(h.role ?? 'user'),
+            text: String(h.text ?? ''),
+          }))
+      : [];
+
+    if (!question) {
+      res.status(400).json({ ok: false, error: 'Question is required' });
+      return;
+    }
+    if (!aiClient) {
+      res.status(503).json({
+        ok: false,
+        error: 'GEMINI_API_KEY is not configured on the backend server.',
+      });
+      return;
+    }
+
+    const snapshot = await getPublishedCatalogSnapshot();
+    const liveCatalog = snapshot.map((p) => ({
+      id: p.id,
+      title: p.title,
+      category: p.category,
+      priceUzs: Number(p.price_uzs),
+      ageSizes: p.age_sizes ?? {},
+    }));
+
+    const fallbackCatalog = Array.isArray(body.catalog)
+      ? body.catalog.filter(isRecord).map((c) => ({
+          id: String(c.id ?? ''),
+          title: String(c.title ?? ''),
+          category: String(c.category ?? ''),
+          priceUzs: Number(c.priceUzs ?? 0),
+          ageSizes: isRecord(c.ageSizes)
+            ? (c.ageSizes as Record<string, number>)
+            : {},
+        }))
+      : [];
+
+    const result = await askGeminiAssistant({
+      question,
+      lang,
+      catalog: liveCatalog.length > 0 ? liveCatalog : fallbackCatalog,
+      focusedProduct,
+      history,
+      expectJsonMatch: false,
+    });
+
+    res.status(200).json({
+      ok: true,
+      answer: result.answer || 'Please browse our catalog or message us on Telegram.',
+    });
+  }),
+);
+
+/** Public order payment status check (returns non-sensitive status fields only). */
 app.get(
   '/api/orders/:id',
+  orderLookupLimiter,
   asyncHandler(async (req, res) => {
     const orderId = String(req.params.id ?? '');
     const order = await findOrderById(orderId);
@@ -1902,7 +2770,15 @@ app.get(
       res.status(404).json({ ok: false, error: 'Order not found' });
       return;
     }
-    res.status(200).json({ ok: true, order });
+    res.status(200).json({
+      ok: true,
+      order: {
+        id: order.id,
+        status: order.status,
+        payment_provider: order.payment_provider,
+        total_uzs: order.total_uzs,
+      },
+    });
   }),
 );
 
@@ -1969,6 +2845,7 @@ app.patch(
       return;
     }
 
+    cachedCatalogSnapshot = null;
     res.status(200).json({ ok: true, product: data });
   }),
 );
@@ -2010,6 +2887,7 @@ app.delete(
     const deletedImagesCount = await deleteProductImagesFromR2(
       (existing as { images?: unknown }).images,
     );
+    cachedCatalogSnapshot = null;
 
     res.status(200).json({
       ok: true,
@@ -2070,6 +2948,7 @@ app.post(
 
     const allImageUrls = targets.flatMap((r) => (Array.isArray(r.images) ? r.images : []));
     const deletedImagesCount = await deleteProductImagesFromR2(allImageUrls);
+    cachedCatalogSnapshot = null;
 
     res.status(200).json({
       ok: true,
@@ -2097,7 +2976,7 @@ app.get(
   }),
 );
 
-/** Admin: update order status. */
+/** Admin: update order status (restores stock when transitioning to cancelled). */
 app.patch(
   '/api/admin/orders/:id',
   requireAdmin,
@@ -2111,6 +2990,12 @@ app.patch(
       return;
     }
 
+    const { data: existing } = await supabase
+      .from('orders')
+      .select('*')
+      .eq('id', orderId)
+      .maybeSingle();
+
     const { data, error } = await supabase
       .from('orders')
       .update({ status })
@@ -2121,6 +3006,17 @@ app.patch(
     if (error || !data) {
       res.status(400).json({ ok: false, error: error?.message ?? 'Order update failed' });
       return;
+    }
+
+    const prev = existing as OrderRow | null;
+    if (
+      status === 'cancelled' &&
+      prev &&
+      prev.status !== 'cancelled' &&
+      prev.status !== 'refunded'
+    ) {
+      await restoreStockForOrderItems(prev.items);
+      cachedCatalogSnapshot = null;
     }
 
     res.status(200).json({ ok: true, order: data });

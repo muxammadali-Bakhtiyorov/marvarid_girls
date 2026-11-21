@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ArrowRight, ExternalLink, MapPin, QrCode, Ruler, Search, Sparkles, Truck, RefreshCw, ShieldCheck, X } from 'lucide-react';
 import { HERO_LOOKBOOK_IMAGE } from '../data/initialStoreData';
 import { getLocalizedProductText, TRANSLATIONS, type Language } from '../i18n/translations';
@@ -46,6 +46,7 @@ export function StorefrontView({
   onOpenSizeGuide,
 }: StorefrontViewProps) {
   const t = TRANSLATIONS[lang];
+  const preloadedUrlsRef = useRef<Set<string>>(new Set());
   const [isDesktop, setIsDesktop] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.matchMedia('(min-width: 1024px)').matches : false,
   );
@@ -399,7 +400,8 @@ export function StorefrontView({
                   key={product.id}
                   onMouseEnter={() => {
                     for (const imgUrl of product.images.slice(0, 3)) {
-                      if (!imgUrl) continue;
+                      if (!imgUrl || preloadedUrlsRef.current.has(imgUrl)) continue;
+                      preloadedUrlsRef.current.add(imgUrl);
                       const pre = new Image();
                       pre.decoding = 'async';
                       pre.src = imgUrl;

@@ -185,26 +185,7 @@ export const INITIAL_PRODUCTS: Product[] = [
   },
 ];
 
-export const INITIAL_PROMOS: PromoCode[] = [
-  {
-    id: 'promo-1',
-    code: 'SCHOOL15',
-    type: 'percent',
-    value: 15,
-    expiresAt: '2026-12-31',
-    active: true,
-    description: '15% off Back to School essentials',
-  },
-  {
-    id: 'promo-2',
-    code: 'MARVARID50',
-    type: 'fixed',
-    value: 50000,
-    expiresAt: '2026-12-15',
-    active: true,
-    description: '50 000 UZS off any order over 200 000 UZS',
-  },
-];
+export const INITIAL_PROMOS: PromoCode[] = [];
 
 export const INITIAL_ORDERS: Order[] = [
   {
@@ -262,11 +243,10 @@ export const INITIAL_ORDERS: Order[] = [
     phone: '+998 97 701 33 19',
     deliveryMethod: 'courier',
     address: 'Chilonzor 9, House 14, Apt 5',
-    paymentProvider: 'Uzum',
+    paymentProvider: 'QR',
     status: 'pending',
-    totalUzs: 241750,
-    discountUzs: 38250,
-    promoCode: 'SCHOOL15',
+    totalUzs: 255000,
+    discountUzs: 0,
     createdAt: '2026-11-17 15:10',
     items: [
       {

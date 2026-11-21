@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { lazy, Suspense, useEffect, useState, type FormEvent } from 'react';
 import {
   Check,
   CheckCircle2,
@@ -34,9 +34,12 @@ import {
   STORE_GOOGLE_MAPS_URL,
   STORE_YANDEX_MAPS_URL,
 } from '../utils/format';
-import { LocationPickerModal } from './LocationPickerModal';
 import { PaymentBrandMark } from './PaymentBadges';
 import { SafeImage } from './SafeImage';
+
+const LocationPickerModal = lazy(() =>
+  import('./LocationPickerModal').then((m) => ({ default: m.LocationPickerModal })),
+);
 
 interface CartDrawerProps {
   lang: Language;
@@ -161,7 +164,13 @@ export function CartDrawer({
   const handleApplyPromo = () => {
     const code = promoInput.trim().toUpperCase();
     if (!code) return;
-    const match = promos.find((p) => p.code.toUpperCase() === code && p.active);
+    const now = Date.now();
+    const match = promos.find((p) => {
+      if (p.code.toUpperCase() !== code || !p.active) return false;
+      if (!p.expiresAt) return true;
+      const expMs = Date.parse(`${p.expiresAt.trim()}T23:59:59Z`);
+      return Number.isNaN(expMs) ? true : expMs >= now;
+    });
     if (match) {
       setAppliedPromo(match);
       setPromoError('');
@@ -1013,16 +1022,20 @@ export function CartDrawer({
         )}
       </div>
 
-      <LocationPickerModal
-        lang={lang}
-        isOpen={isMapPickerOpen}
-        initialAddress={address}
-        onConfirm={(formatted) => {
-          setAddress(formatted);
-          setFieldErrors((prev) => ({ ...prev, address: undefined }));
-        }}
-        onClose={() => setIsMapPickerOpen(false)}
-      />
+      {isMapPickerOpen && (
+        <Suspense fallback={null}>
+          <LocationPickerModal
+            lang={lang}
+            isOpen={isMapPickerOpen}
+            initialAddress={address}
+            onConfirm={(formatted) => {
+              setAddress(formatted);
+              setFieldErrors((prev) => ({ ...prev, address: undefined }));
+            }}
+            onClose={() => setIsMapPickerOpen(false)}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }

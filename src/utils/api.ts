@@ -11,6 +11,7 @@ import type {
   PromoCode,
 } from '../types/store';
 import { getFirebaseIdToken } from '../lib/firebase';
+import { sanitizeSafeUrl } from './format';
 import { getTelegramInitData } from './telegram';
 
 export const CONFIGURED_API_URL = (import.meta.env.VITE_API_URL ?? '')
@@ -74,7 +75,6 @@ interface RawDbOrder {
   address?: string | null;
   promo_code?: string | null;
   discount_uzs?: number | string | null;
-  payment_url?: string | null;
   telegram_receipt_url?: string | null;
   qr_card_number?: string | null;
   rejection_reason?: string | null;
@@ -155,7 +155,9 @@ function normalizeProductStatus(raw?: string): ProductStatus {
 
 export function mapDbProduct(row: RawDbProduct): Product {
   const images = Array.isArray(row.images)
-    ? row.images.filter((url): url is string => typeof url === 'string' && url.trim() !== '')
+    ? row.images
+        .map((url) => sanitizeSafeUrl(url, { allowRelative: true }))
+        .filter((url): url is string => Boolean(url))
     : [];
 
   return {
@@ -215,8 +217,7 @@ export function mapDbOrder(row: RawDbOrder): Order {
     totalUzs: Math.max(0, Number(row.total_uzs ?? 0) || 0),
     discountUzs: Math.max(0, Number(row.discount_uzs ?? 0) || 0),
     promoCode: row.promo_code ? String(row.promo_code) : undefined,
-    paymentUrl: row.payment_url ? String(row.payment_url) : null,
-    telegramReceiptUrl: row.telegram_receipt_url ? String(row.telegram_receipt_url) : null,
+    telegramReceiptUrl: sanitizeSafeUrl(row.telegram_receipt_url),
     qrCardNumber: row.qr_card_number ? String(row.qr_card_number) : null,
     verificationProgress,
     rejectionReason: row.rejection_reason ? String(row.rejection_reason) : null,

@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { CheckCircle2, AlertCircle } from 'lucide-react';
 import type { User } from 'firebase/auth';
 import { Footer } from './components/Footer';
@@ -268,36 +268,33 @@ export default function App() {
   const t = TRANSLATIONS[lang];
   const isLiveMode = apiBaseUrl !== null;
 
-  // Preconnect to external R2/CDN origin and warm cache for top 3 product covers
+  const preconnectedOriginsRef = useRef<Set<string>>(new Set());
+
+  // Preconnect once to external R2/CDN origin when live products arrive
   useEffect(() => {
     if (products.length === 0) return;
-    const coverUrls = products
+    const firstExternal = products
       .filter((p) => p.status === 'published')
       .slice(0, 3)
       .map((p) => p.images[0])
-      .filter((u): u is string => Boolean(u));
+      .find((u): u is string => Boolean(u && u.startsWith('https://')));
 
-    const firstExternal = coverUrls.find((u) => u.startsWith('https://'));
     if (firstExternal) {
       try {
         const origin = new URL(firstExternal).origin;
-        const selector = `link[rel="preconnect"][href="${origin}"]`;
-        if (!document.head.querySelector(selector)) {
-          const link = document.createElement('link');
-          link.rel = 'preconnect';
-          link.href = origin;
-          link.crossOrigin = 'anonymous';
-          document.head.appendChild(link);
+        if (!preconnectedOriginsRef.current.has(origin)) {
+          preconnectedOriginsRef.current.add(origin);
+          if (!document.head.querySelector(`link[rel="preconnect"][href="${origin}"]`)) {
+            const link = document.createElement('link');
+            link.rel = 'preconnect';
+            link.href = origin;
+            link.crossOrigin = 'anonymous';
+            document.head.appendChild(link);
+          }
         }
       } catch {
         // ignore invalid URL
       }
-    }
-
-    for (const url of coverUrls) {
-      const img = new Image();
-      img.decoding = 'async';
-      img.src = url;
     }
   }, [products]);
 

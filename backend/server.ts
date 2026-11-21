@@ -27,9 +27,6 @@
  *                               https://pub-xxxx.r2.dev or https://cdn.marvaridgirls.uz
  *                               (R2_ENDPOINT is a private S3 API URL, NOT public!)
  *    TELEGRAM_WEBHOOK_SECRET  – the `secret_token` you passed to Telegram setWebhook
- *    PAYME_KEY                – Payme merchant key (Basic auth password for "Paycom")
- *    CLICK_SECRET_KEY         – Click merchant secret key
- *    CLICK_SERVICE_ID         – Click service id (optional extra check)
  *
  * -----------------------------------------------------------------------------
  *  EXPECTED SUPABASE SCHEMA (run once in the SQL editor)
@@ -146,12 +143,6 @@ interface AppConfig {
   adminTelegramIds: string[];
   telegramOwnerSecret: string | undefined;
   telegramWebhookSecret: string | undefined;
-  paymeKey: string | undefined;
-  paymeMerchantId: string | undefined;
-  clickSecretKey: string | undefined;
-  clickServiceId: string | undefined;
-  clickMerchantId: string | undefined;
-  uzumCheckoutUrl: string | undefined;
   allowedOrigin: string | undefined;
   adminApiKey: string | undefined;
   geminiApiKey: string | undefined;
@@ -196,12 +187,6 @@ const config: AppConfig = {
   telegramOwnerSecret:
     optionalEnv('TELEGRAM_OWNER_SECRET') ?? optionalEnv('ADMIN_API_KEY'),
   telegramWebhookSecret: optionalEnv('TELEGRAM_WEBHOOK_SECRET'),
-  paymeKey: optionalEnv('PAYME_KEY'),
-  paymeMerchantId: optionalEnv('PAYME_MERCHANT_ID'),
-  clickSecretKey: optionalEnv('CLICK_SECRET_KEY'),
-  clickServiceId: optionalEnv('CLICK_SERVICE_ID'),
-  clickMerchantId: optionalEnv('CLICK_MERCHANT_ID'),
-  uzumCheckoutUrl: optionalEnv('UZUM_CHECKOUT_URL'),
   allowedOrigin: optionalEnv('ALLOWED_ORIGIN'),
   adminApiKey: optionalEnv('ADMIN_API_KEY'),
   geminiApiKey: optionalEnv('GEMINI_API_KEY'),
@@ -236,7 +221,7 @@ if (!config.telegramWebhookSecret) {
 }
 if (!config.allowedOrigin) {
   console.warn(
-    '[security] ALLOWED_ORIGIN is not set; CORS will accept any browser origin.',
+    '[security] ALLOWED_ORIGIN is not set; browser CORS requests will only be accepted from MINI_APP_URL (and localhost in non-production).',
   );
 }
 
@@ -574,19 +559,36 @@ async function answerCallbackQuery(
   }
 }
 
-/** Downloads a Telegram file (photo) into memory via getFile. */
+const MAX_TELEGRAM_DOWNLOAD_BYTES = 20 * 1024 * 1024;
+const SAFE_TG_FILE_PATH_RE = /^[a-zA-Z0-9._\-\/]+$/;
+
+/** Downloads a Telegram file (photo) into memory via getFile with path & size guards. */
 async function downloadTelegramFile(fileId: string): Promise<Buffer> {
   const file = await tgCall<TgFile>('getFile', { file_id: fileId });
-  if (!file.file_path) {
-    throw new Error('Telegram getFile returned no file_path');
+  const rawPath = (file.file_path ?? '').trim();
+  if (
+    !rawPath ||
+    rawPath.startsWith('/') ||
+    rawPath.includes('..') ||
+    !SAFE_TG_FILE_PATH_RE.test(rawPath)
+  ) {
+    throw new Error('Telegram getFile returned an invalid file_path');
   }
-  const res = await fetch(`${TG_FILE_API}/${file.file_path}`, {
+  const res = await fetch(`${TG_FILE_API}/${rawPath}`, {
     signal: AbortSignal.timeout(TELEGRAM_TIMEOUT_MS),
   });
   if (!res.ok) {
     throw new Error(`Telegram file download failed: HTTP ${res.status}`);
   }
-  return Buffer.from(await res.arrayBuffer());
+  const declaredLen = Number(res.headers.get('content-length') ?? 0);
+  if (Number.isFinite(declaredLen) && declaredLen > MAX_TELEGRAM_DOWNLOAD_BYTES) {
+    throw new Error('Telegram file exceeds maximum allowed size');
+  }
+  const buf = Buffer.from(await res.arrayBuffer());
+  if (buf.byteLength === 0 || buf.byteLength > MAX_TELEGRAM_DOWNLOAD_BYTES) {
+    throw new Error('Telegram file size out of allowed bounds');
+  }
+  return buf;
 }
 
 // =============================================================================
@@ -597,7 +599,7 @@ async function downloadTelegramFile(fileId: string): Promise<Buffer> {
 // =============================================================================
 
 const CAPTION_FORMAT_HELP =
-  'Отправьте фото (или альбом) — можно писать свободно:\n' +
+  'Отправьте 1 фото, альбом (до 10 фото сразу) или добавляйте фото по одному — можно писать свободно:\n' +
   '• Например: <code>Pushti koylak 180 ming 12y 4 dona</code>\n' +
   '• Или: <code>Розовое худи 185к все по 5</code>\n' +
   '• Или отправьте <b>просто фото</b> — я сам спрошу название, цену, размеры и категорию.';
@@ -874,7 +876,7 @@ function smartExtractFields(
  * until the result fits ~200KB (or the lowest quality step is reached).
  */
 async function toLightweightWebp(input: Buffer): Promise<Buffer> {
-  const pipeline = sharp(input, { failOn: 'none' })
+  const pipeline = sharp(input, { failOn: 'none', limitInputPixels: 25_000_000 })
     .rotate() // honour EXIF orientation, then strip metadata (sharp default)
     .resize({ width: IMAGE_MAX_WIDTH_PX, withoutEnlargement: true });
 
@@ -1091,10 +1093,29 @@ async function insertDraftInSupabase(
   return data as ProductRow;
 }
 
+const pendingOwnerPhotoTarget = new Map<
+  number,
+  { productId: string; title: string; expiresAt: number }
+>();
+
 async function notifyDraftCreated(chatId: number, product: ProductRow): Promise<void> {
   const sizes = Object.entries(product.age_sizes)
     .map(([label, qty]) => `${escapeHtml(label)}: ${qty}`)
     .join(', ');
+
+  const canAddMore = product.images.length < MAX_IMAGES_PER_PRODUCT;
+  const replyMarkup = canAddMore
+    ? {
+        inline_keyboard: [
+          [
+            {
+              text: `➕ Добавить ещё фото (${product.images.length}/${MAX_IMAGES_PER_PRODUCT})`,
+              callback_data: `owner_add_photos:${product.id}`,
+            },
+          ],
+        ],
+      }
+    : { remove_keyboard: true };
 
   await sendTelegramMessage(
     chatId,
@@ -1105,10 +1126,10 @@ async function notifyDraftCreated(chatId: number, product: ProductRow): Promise<
       `💰 ${formatUzsTg(product.price_uzs)}`,
       `📏 ${sizes}`,
       `🗂 ${escapeHtml(product.category)}`,
-      `🖼 Фото: ${product.images.length} шт.`,
+      `🖼 Фото: ${product.images.length} из ${MAX_IMAGES_PER_PRODUCT} шт.`,
       'Статус: <b>черновик (draft)</b> — опубликуйте в админке сайта.',
     ].join('\n'),
-    { remove_keyboard: true },
+    replyMarkup,
   );
 }
 
@@ -1144,6 +1165,77 @@ function largestPhoto(photo: TgPhotoSize[]): TgPhotoSize | undefined {
   )[0];
 }
 
+async function appendPhotosToExistingProduct(
+  chatId: number,
+  productId: string,
+  fileIds: string[],
+): Promise<boolean> {
+  const { data: prod, error } = await supabase
+    .from('products')
+    .select('id,title,images')
+    .eq('id', productId)
+    .maybeSingle();
+
+  if (error || !prod) {
+    pendingOwnerPhotoTarget.delete(chatId);
+    return false;
+  }
+
+  const existingImages = Array.isArray((prod as { images?: unknown }).images)
+    ? ((prod as { images: unknown[] }).images.filter((u): u is string => typeof u === 'string'))
+    : [];
+  const remainingSlots = Math.max(0, MAX_IMAGES_PER_PRODUCT - existingImages.length);
+
+  if (remainingSlots <= 0) {
+    pendingOwnerPhotoTarget.delete(chatId);
+    await sendTelegramMessage(
+      chatId,
+      `ℹ️ У товара <b>«${escapeHtml(String((prod as { title?: string }).title ?? ''))}»</b> уже максимум (${MAX_IMAGES_PER_PRODUCT} фото).`,
+    );
+    return true;
+  }
+
+  await sendTelegramMessage(
+    chatId,
+    `⏳ Добавляю фото (${Math.min(fileIds.length, remainingSlots)} шт.)…`,
+  );
+
+  const limited = fileIds.slice(0, remainingSlots);
+  const uploaded = await Promise.all(limited.map((id) => processAndUploadPhoto(id)));
+  const nextImages = [...existingImages, ...uploaded.map((u) => u.url)];
+
+  const { error: updateErr } = await supabase
+    .from('products')
+    .update({ images: nextImages })
+    .eq('id', productId);
+
+  if (updateErr) {
+    await deleteUploadedImages(uploaded);
+    throw new Error(`Supabase photo append failed: ${updateErr.message}`);
+  }
+  cachedCatalogSnapshot = null;
+
+  const title = String((prod as { title?: string }).title ?? 'Товар');
+  if (nextImages.length >= MAX_IMAGES_PER_PRODUCT) {
+    pendingOwnerPhotoTarget.delete(chatId);
+    await sendTelegramMessage(
+      chatId,
+      `✅ <b>Фото добавлены!</b> У товара «${escapeHtml(title)}» теперь ${nextImages.length}/${MAX_IMAGES_PER_PRODUCT} фото.`,
+    );
+  } else {
+    await sendTelegramMessage(
+      chatId,
+      `✅ <b>Добавлено +${uploaded.length} фото!</b> У товара «${escapeHtml(title)}» теперь <b>${nextImages.length}/${MAX_IMAGES_PER_PRODUCT}</b> фото.\n\nМожете отправить ещё фото или нажать «Готово».`,
+      {
+        inline_keyboard: [
+          [{ text: '✅ Готово', callback_data: 'owner_add_photos_done' }],
+        ],
+      },
+    );
+  }
+  return true;
+}
+
 /** Runs photo upload + smart caption parsing -> creates draft or asks missing info. */
 async function handleProductSubmission(
   chatId: number,
@@ -1151,12 +1243,58 @@ async function handleProductSubmission(
   caption: string | undefined,
 ): Promise<void> {
   try {
-    // Cancel any stale unfinished session from this chat
+    const hasCaption = Boolean(caption && caption.trim() !== '');
+
+    // 1. If owner tapped "➕ Добавить ещё фото" on an already-created product and sends uncaptioned photos
+    const photoTarget = pendingOwnerPhotoTarget.get(chatId);
+    if (photoTarget && !hasCaption) {
+      if (Date.now() <= photoTarget.expiresAt) {
+        const handled = await appendPhotosToExistingProduct(
+          chatId,
+          photoTarget.productId,
+          fileIds,
+        );
+        if (handled) return;
+      } else {
+        pendingOwnerPhotoTarget.delete(chatId);
+      }
+    }
+
+    // 2. If a draft Q&A session is already active and owner sends more photos without caption, append them!
     const existingSession = pendingSessions.get(chatId);
+    if (existingSession && !hasCaption && Date.now() - existingSession.createdAt <= SESSION_TTL_MS) {
+      const remaining = Math.max(0, MAX_IMAGES_PER_PRODUCT - existingSession.uploaded.length);
+      if (remaining > 0) {
+        await sendTelegramMessage(
+          chatId,
+          `⏳ Добавляю ещё фото (${Math.min(fileIds.length, remaining)} шт.)…`,
+        );
+        const added = await Promise.all(
+          fileIds.slice(0, remaining).map((id) => processAndUploadPhoto(id)),
+        );
+        existingSession.uploaded.push(...added);
+        existingSession.createdAt = Date.now();
+        const { prompt, replyMarkup } = buildPromptForField(existingSession.awaitingField);
+        await sendTelegramMessage(
+          chatId,
+          `📸 <b>Добавлено! Всего фото: ${existingSession.uploaded.length}/${MAX_IMAGES_PER_PRODUCT} шт.</b>\nМожете отправить ещё фото или ответить на вопрос:\n\n${prompt}`,
+          replyMarkup,
+        );
+        return;
+      }
+      await sendTelegramMessage(
+        chatId,
+        `ℹ️ Достигнут максимум (${MAX_IMAGES_PER_PRODUCT} фото для одного товара). Ответьте на вопрос ниже или отправьте /cancel.`,
+      );
+      return;
+    }
+
+    // Cancel any stale unfinished session from this chat when starting a brand-new product
     if (existingSession) {
       pendingSessions.delete(chatId);
       void deleteUploadedImages(existingSession.uploaded);
     }
+    pendingOwnerPhotoTarget.delete(chatId);
 
     await sendTelegramMessage(
       chatId,
@@ -1201,7 +1339,7 @@ async function handleProductSubmission(
     const { prompt, replyMarkup } = buildPromptForField(missing);
     const header = summary
       ? `📸 <b>Фото сохранено (${uploaded.length} шт.)</b>\n\nРаспознано:\n${summary}\n\n`
-      : `📸 <b>Фото сохранено (${uploaded.length} шт.)</b>\n\n`;
+      : `📸 <b>Фото сохранено (${uploaded.length} шт.)</b>\n<i>Можете сразу дослать ещё фото (до ${MAX_IMAGES_PER_PRODUCT} шт.) или ответить:</i>\n\n`;
 
     await sendTelegramMessage(chatId, `${header}${prompt}`, replyMarkup);
   } catch (err) {
@@ -1702,9 +1840,24 @@ type BotLang = 'ru' | 'uz' | 'en';
 const tgCustomerLangs = new Map<number, BotLang>();
 const tgAiFocusedProduct = new Map<number, string>();
 const authorizedOwnerSessions = new Map<number, number>();
+const ownerSecretFailures = new Map<number, { fails: number; resetAt: number }>();
 const ownerPreviewCustomerMode = new Set<number>();
 
 const OWNER_SESSION_TTL_MS = 2 * 60 * 60 * 1000;
+
+function canTelegramUserAccessOrder(order: OrderRow, tgUserId: number): boolean {
+  if (order.customer_tg_user_id && order.customer_tg_user_id !== tgUserId) {
+    return false;
+  }
+  if (
+    order.user_uid &&
+    order.user_uid.startsWith('tg:') &&
+    order.user_uid !== `tg:${tgUserId}`
+  ) {
+    return false;
+  }
+  return true;
+}
 
 function isConfiguredOwner(userId: number): boolean {
   return config.adminTelegramIds.includes(String(userId));
@@ -2250,7 +2403,8 @@ async function handleTelegramCustomerCallback(query: TgCallbackQuery): Promise<v
     const ownerUid = targetOrder?.user_uid ?? null;
     if (
       !targetOrder ||
-      (ownerUid && ownerUid !== `tg:${userId}` && targetOrder.customer_tg_user_id !== userId)
+      !canTelegramUserAccessOrder(targetOrder, userId) ||
+      (ownerUid !== `tg:${userId}` && targetOrder.customer_tg_user_id !== userId)
     ) {
       await sendTelegramMessage(chatId, BOT_TEXT[lang].photoIgnoredCustomer);
       return;
@@ -2312,6 +2466,19 @@ async function handleCustomerPayDeepLink(
         : lang === 'en'
         ? `❌ Order <b>#${escapeHtml(shortOrderId(order.id))}</b> has been cancelled.`
         : `❌ Заказ <b>#${escapeHtml(shortOrderId(order.id))}</b> отменён.`,
+      buildCustomerReplyKeyboard(lang),
+    );
+    return;
+  }
+
+  if (!canTelegramUserAccessOrder(order, userId)) {
+    await sendTelegramMessage(
+      chatId,
+      lang === 'uz'
+        ? '⛔️ Bu buyurtma boshqa foydalanuvchiga biriktirilgan.'
+        : lang === 'en'
+        ? '⛔️ This order belongs to another account.'
+        : '⛔️ Этот заказ привязан к другому аккаунту.',
       buildCustomerReplyKeyboard(lang),
     );
     return;
@@ -2413,13 +2580,16 @@ async function handleCustomerReceiptSubmission(
     return;
   }
 
-  // 1. Check for full UUID in receipt caption
+  // 1. Check for full UUID in receipt caption (strictly enforce order ownership)
   const uuidMatch = caption.match(
     /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/i,
   );
   let targetOrder: OrderRow | null = null;
   if (uuidMatch) {
-    targetOrder = await findOrderById(uuidMatch[0]);
+    const candidate = await findOrderById(uuidMatch[0]);
+    if (candidate && canTelegramUserAccessOrder(candidate, userId)) {
+      targetOrder = candidate;
+    }
   }
 
   // 2. Check bound deep-link / recent order session for this Telegram user
@@ -2667,12 +2837,68 @@ async function handleTelegramCustomerMessage(message: TgMessage): Promise<void> 
   );
 }
 
+async function handleOwnerPhotoCallback(query: TgCallbackQuery): Promise<void> {
+  const chatId = query.message?.chat.id;
+  if (!chatId || !isTelegramOwner(query.from.id)) {
+    await answerCallbackQuery(query.id);
+    return;
+  }
+  const cbData = (query.data ?? '').trim();
+  if (cbData === 'owner_add_photos_done') {
+    pendingOwnerPhotoTarget.delete(chatId);
+    await answerCallbackQuery(query.id, 'Готово');
+    await sendTelegramMessage(
+      chatId,
+      '✅ Добавление фото завершено. Можно публиковать товар в админке или отправить новый товар.',
+    );
+    return;
+  }
+  if (cbData.startsWith('owner_add_photos:')) {
+    const productId = cbData.slice('owner_add_photos:'.length).trim();
+    const { data: prod } = await supabase
+      .from('products')
+      .select('id,title,images')
+      .eq('id', productId)
+      .maybeSingle();
+    if (!prod) {
+      await answerCallbackQuery(query.id, 'Товар не найден', true);
+      return;
+    }
+    const existingCount = Array.isArray((prod as { images?: unknown }).images)
+      ? (prod as { images: unknown[] }).images.length
+      : 0;
+    const remaining = Math.max(0, MAX_IMAGES_PER_PRODUCT - existingCount);
+    if (remaining <= 0) {
+      await answerCallbackQuery(query.id, `Уже максимум (${MAX_IMAGES_PER_PRODUCT} фото)`, true);
+      return;
+    }
+    const title = String((prod as { title?: string }).title ?? 'Товар');
+    pendingOwnerPhotoTarget.set(chatId, {
+      productId,
+      title,
+      expiresAt: Date.now() + 15 * 60 * 1000,
+    });
+    await answerCallbackQuery(query.id);
+    await sendTelegramMessage(
+      chatId,
+      `📸 <b>Отправьте ещё фото для «${escapeHtml(title)}»</b> (можно до ${remaining} шт. по одному или альбомом).\nКогда закончите, нажмите «Готово» или отправьте /done.`,
+      {
+        inline_keyboard: [[{ text: '✅ Готово', callback_data: 'owner_add_photos_done' }]],
+      },
+    );
+  }
+}
+
 /** Processes a single Telegram update (runs after we've already replied 200). */
 async function handleTelegramUpdate(update: TgUpdate): Promise<void> {
   if (update.callback_query) {
     const cbData = (update.callback_query.data ?? '').trim();
     if (cbData.startsWith('qr_approve:') || cbData.startsWith('qr_reject:')) {
       await handleAdminReceiptCallback(update.callback_query);
+      return;
+    }
+    if (cbData.startsWith('owner_add_photos')) {
+      await handleOwnerPhotoCallback(update.callback_query);
       return;
     }
     await handleTelegramCustomerCallback(update.callback_query);
@@ -2712,16 +2938,32 @@ async function handleTelegramUpdate(update: TgUpdate): Promise<void> {
 
   const secretCmdMatch = rawText.match(/^\/(?:upload|owner|secret)\s+(.+)$/i);
   if (secretCmdMatch) {
+    const now = Date.now();
+    const failEntry = ownerSecretFailures.get(userId);
+    if (failEntry && now <= failEntry.resetAt && failEntry.fails >= 5) {
+      await sendTelegramMessage(
+        chatId,
+        '⏳ Слишком много неверных попыток. Повторите через 15 минут.',
+      );
+      return;
+    }
     const providedSecret = secretCmdMatch[1].trim();
     if (config.telegramOwnerSecret && safeEqual(providedSecret, config.telegramOwnerSecret)) {
+      ownerSecretFailures.delete(userId);
       ownerPreviewCustomerMode.delete(userId);
-      authorizedOwnerSessions.set(userId, Date.now() + OWNER_SESSION_TTL_MS);
+      authorizedOwnerSessions.set(userId, now + OWNER_SESSION_TTL_MS);
       await sendTelegramMessage(
         chatId,
         `🔐 <b>Владелец подтверждён!</b>\nОтправьте следующие фото и описание — они сразу попадут на сайт.\n\n${CAPTION_FORMAT_HELP}\n\n<i>Для возврата в режим покупателя отправьте /customer</i>`,
         { remove_keyboard: true },
       );
     } else {
+      if (ownerSecretFailures.size > 2000) ownerSecretFailures.clear();
+      if (!failEntry || now > failEntry.resetAt) {
+        ownerSecretFailures.set(userId, { fails: 1, resetAt: now + 15 * 60 * 1000 });
+      } else {
+        failEntry.fails += 1;
+      }
       await sendTelegramMessage(chatId, '⛔️ Неверный код доступа.');
     }
     return;
@@ -2777,6 +3019,12 @@ async function handleTelegramUpdate(update: TgUpdate): Promise<void> {
       return;
     }
 
+    if (text.trim() === '/done' && pendingOwnerPhotoTarget.has(chatId)) {
+      pendingOwnerPhotoTarget.delete(chatId);
+      await sendTelegramMessage(chatId, '✅ Добавление фото завершено.');
+      return;
+    }
+
     if (pendingSessions.has(chatId) && text.trim() !== '') {
       await handlePendingSessionReply(chatId, text);
     } else if (text.trim() !== '') {
@@ -2800,7 +3048,7 @@ async function handleTelegramUpdate(update: TgUpdate): Promise<void> {
 }
 
 // =============================================================================
-// 9. PAYMENTS (Unified QR + Multi-Admin Receipt Verification + Payme/Click)
+// 9. PAYMENTS (Unified QR + Multi-Admin Receipt Verification)
 // =============================================================================
 
 type OrderStatus = 'pending' | 'processing' | 'paid' | 'shipped' | 'cancelled' | 'refunded';
@@ -3546,11 +3794,12 @@ async function handleAdminReceiptCallback(query: TgCallbackQuery): Promise<void>
 
   const parts = rawData.split(':');
   const orderId = (parts[1] ?? '').trim();
-  const targetRevision = Math.max(0, Number(parts[2] ?? 0) || 0);
-  if (!orderId) {
+  const parsedRev = Number(parts[2] ?? 0);
+  if (!orderId || !Number.isSafeInteger(parsedRev) || parsedRev < 0) {
     await answerCallbackQuery(query.id, 'Некорректные данные заказа', true);
     return;
   }
+  const targetRevision = parsedRev;
 
   const adminKey = String(adminUserId);
   const adminName =
@@ -3585,7 +3834,7 @@ async function handleAdminReceiptCallback(query: TgCallbackQuery): Promise<void>
       return;
     }
 
-    if (targetRevision > 0 && verif.receipt_revision > 0 && verif.receipt_revision !== targetRevision) {
+    if (verif.receipt_revision > 0 && targetRevision !== verif.receipt_revision) {
       if (query.message) {
         await clearTelegramInlineKeyboard(query.message.chat.id, query.message.message_id);
       }
@@ -3799,21 +4048,6 @@ async function findOrderById(orderId: string): Promise<OrderRow | null> {
   return data ? mergeOrderWithFallbackCache(data as OrderRow) : null;
 }
 
-/** Fetches an order by provider transaction id. */
-async function findOrderByTransactionId(
-  provider: string,
-  txId: string,
-): Promise<OrderRow | null> {
-  const { data, error } = await supabase
-    .from('orders')
-    .select('*')
-    .eq('payment_provider', provider)
-    .eq('payment_transaction_id', txId)
-    .maybeSingle();
-  if (error) throw new Error(`Supabase tx lookup failed: ${error.message}`);
-  return data ? mergeOrderWithFallbackCache(data as OrderRow) : null;
-}
-
 async function updateOrderResilient(
   orderId: string,
   patch: Record<string, unknown>,
@@ -3898,393 +4132,6 @@ async function transitionOrder(
   return transitionOrderFlexible(orderId, [expectedStatus], patch);
 }
 
-// ---------------------------- Payme (JSON-RPC 2.0) ---------------------------
-
-interface PaymeRequest {
-  id: number | string | null;
-  method: string;
-  params: Record<string, unknown>;
-}
-
-/** Payme error codes (subset). */
-const PAYME_ERR = {
-  AUTH: -32504,
-  METHOD_NOT_FOUND: -32601,
-  WRONG_AMOUNT: -31001,
-  TX_NOT_FOUND: -31003,
-  CANT_PERFORM: -31008,
-  ORDER_NOT_FOUND: -31050,
-  ORDER_BUSY: -31099,
-} as const;
-
-class PaymeError extends Error {
-  constructor(
-    public readonly code: number,
-    message: string,
-  ) {
-    super(message);
-  }
-}
-
-function paymeOk(id: PaymeRequest['id'], result: unknown) {
-  return { jsonrpc: '2.0', id, result };
-}
-function paymeFail(id: PaymeRequest['id'], code: number, message: string) {
-  return {
-    jsonrpc: '2.0',
-    id,
-    error: { code, message: { ru: message, uz: message, en: message } },
-  };
-}
-
-/** Payme sends `Authorization: Basic base64("Paycom:<KEY>")`. */
-function verifyPaymeAuth(req: Request): boolean {
-  if (!config.paymeKey) return false;
-  const header = req.header('authorization') ?? '';
-  if (!header.startsWith('Basic ')) return false;
-  const expected = Buffer.from(`Paycom:${config.paymeKey}`).toString('base64');
-  return safeEqual(header.slice(6).trim(), expected);
-}
-
-/** Payme state codes derived from our order status. */
-function paymeState(status: OrderStatus): number {
-  switch (status) {
-    case 'processing':
-      return 1;
-    case 'paid':
-      return 2;
-    case 'cancelled':
-      return -1;
-    case 'refunded':
-      return -2;
-    default:
-      return 0;
-  }
-}
-
-/** Extracts + validates `account.order_id` and `amount` (tiyin) from params. */
-async function validatePaymeOrder(
-  params: Record<string, unknown>,
-): Promise<OrderRow> {
-  const account = params.account;
-  const orderId = isRecord(account) ? account.order_id : undefined;
-  if (typeof orderId !== 'string' || orderId === '') {
-    throw new PaymeError(PAYME_ERR.ORDER_NOT_FOUND, 'Order not found');
-  }
-  const order = await findOrderById(orderId);
-  if (!order) throw new PaymeError(PAYME_ERR.ORDER_NOT_FOUND, 'Order not found');
-
-  // Payme amounts are in tiyin (1 UZS = 100 tiyin).
-  const amount = params.amount;
-  if (typeof amount !== 'number' || amount !== Number(order.total_uzs) * 100) {
-    throw new PaymeError(PAYME_ERR.WRONG_AMOUNT, 'Incorrect amount');
-  }
-  return order;
-}
-
-async function handlePaymeMethod(rpc: PaymeRequest): Promise<unknown> {
-  const { method, params } = rpc;
-
-  switch (method) {
-    case 'CheckPerformTransaction': {
-      const order = await validatePaymeOrder(params);
-      if (order.status !== 'pending') {
-        throw new PaymeError(PAYME_ERR.CANT_PERFORM, 'Order is not payable');
-      }
-      return { allow: true };
-    }
-
-    case 'CreateTransaction': {
-      const txId = params.id;
-      if (typeof txId !== 'string') {
-        throw new PaymeError(PAYME_ERR.TX_NOT_FOUND, 'Missing transaction id');
-      }
-      const order = await validatePaymeOrder(params);
-
-      // Idempotent re-delivery of the same transaction.
-      if (order.status === 'processing') {
-        if (order.payment_transaction_id === txId && order.payment_create_time) {
-          return {
-            create_time: order.payment_create_time,
-            transaction: order.id,
-            state: 1,
-          };
-        }
-        throw new PaymeError(PAYME_ERR.ORDER_BUSY, 'Order has another pending transaction');
-      }
-      if (order.status !== 'pending') {
-        throw new PaymeError(PAYME_ERR.CANT_PERFORM, 'Order is not payable');
-      }
-
-      const createTime = Date.now();
-      const updated = await transitionOrder(order.id, 'pending', {
-        status: 'processing',
-        payment_provider: 'payme',
-        payment_transaction_id: txId,
-        payment_create_time: createTime,
-      });
-      if (!updated) {
-        throw new PaymeError(PAYME_ERR.ORDER_BUSY, 'Order state changed, retry');
-      }
-      // TODO(prod): enforce Payme's 12h transaction timeout (auto-cancel with reason 4).
-      return { create_time: createTime, transaction: order.id, state: 1 };
-    }
-
-    case 'PerformTransaction': {
-      const txId = params.id;
-      if (typeof txId !== 'string') {
-        throw new PaymeError(PAYME_ERR.TX_NOT_FOUND, 'Missing transaction id');
-      }
-      const order = await findOrderByTransactionId('payme', txId);
-      if (!order) throw new PaymeError(PAYME_ERR.TX_NOT_FOUND, 'Transaction not found');
-
-      if (order.status === 'paid') {
-        return {
-          transaction: order.id,
-          perform_time: order.payment_perform_time ?? 0,
-          state: 2,
-        };
-      }
-      if (order.status !== 'processing') {
-        throw new PaymeError(PAYME_ERR.CANT_PERFORM, 'Cannot perform transaction');
-      }
-
-      const performTime = Date.now();
-      const updated = await transitionOrder(order.id, 'processing', {
-        status: 'paid',
-        payment_perform_time: performTime,
-        paid_at: new Date(performTime).toISOString(),
-      });
-      if (!updated) {
-        throw new PaymeError(PAYME_ERR.CANT_PERFORM, 'Order state changed, retry');
-      }
-      return { transaction: order.id, perform_time: performTime, state: 2 };
-    }
-
-    case 'CancelTransaction': {
-      const txId = params.id;
-      const reason = typeof params.reason === 'number' ? params.reason : null;
-      if (typeof txId !== 'string') {
-        throw new PaymeError(PAYME_ERR.TX_NOT_FOUND, 'Missing transaction id');
-      }
-      const order = await findOrderByTransactionId('payme', txId);
-      if (!order) throw new PaymeError(PAYME_ERR.TX_NOT_FOUND, 'Transaction not found');
-
-      // Already cancelled/refunded -> idempotent answer.
-      if (order.status === 'cancelled' || order.status === 'refunded') {
-        return {
-          transaction: order.id,
-          cancel_time: order.payment_cancel_time ?? 0,
-          state: paymeState(order.status),
-        };
-      }
-
-      const cancelTime = Date.now();
-      const from: OrderStatus = order.status === 'paid' ? 'paid' : 'processing';
-      const to: OrderStatus = from === 'paid' ? 'refunded' : 'cancelled';
-      const updated = await transitionOrder(order.id, from, {
-        status: to,
-        payment_cancel_time: cancelTime,
-        payment_reason: reason,
-      });
-      if (!updated) {
-        throw new PaymeError(PAYME_ERR.CANT_PERFORM, 'Order state changed, retry');
-      }
-      // TODO(prod): restock inventory / notify admin about refunds.
-      return {
-        transaction: order.id,
-        cancel_time: cancelTime,
-        state: paymeState(to),
-      };
-    }
-
-    case 'CheckTransaction': {
-      const txId = params.id;
-      if (typeof txId !== 'string') {
-        throw new PaymeError(PAYME_ERR.TX_NOT_FOUND, 'Missing transaction id');
-      }
-      const order = await findOrderByTransactionId('payme', txId);
-      if (!order) throw new PaymeError(PAYME_ERR.TX_NOT_FOUND, 'Transaction not found');
-      return {
-        create_time: order.payment_create_time ?? 0,
-        perform_time: order.payment_perform_time ?? 0,
-        cancel_time: order.payment_cancel_time ?? 0,
-        transaction: order.id,
-        state: paymeState(order.status),
-        reason: order.payment_reason,
-      };
-    }
-
-    default:
-      throw new PaymeError(PAYME_ERR.METHOD_NOT_FOUND, `Method not found: ${method}`);
-  }
-}
-
-// -------------------------------- Click (SHOP-API) ---------------------------
-
-/** Click error codes (subset). */
-const CLICK_ERR = {
-  OK: 0,
-  SIGN_FAILED: -1,
-  WRONG_AMOUNT: -2,
-  ACTION_NOT_FOUND: -3,
-  ALREADY_PAID: -4,
-  ORDER_NOT_FOUND: -5,
-  TX_NOT_FOUND: -6,
-  BAD_REQUEST: -8,
-  CANCELLED: -9,
-} as const;
-
-interface ClickBody {
-  click_trans_id: string;
-  service_id: string;
-  click_paydoc_id: string;
-  merchant_trans_id: string; // our order id
-  merchant_prepare_id?: string; // only on action=1 (complete)
-  amount: string; // UZS, decimal string
-  action: string; // "0" prepare, "1" complete
-  error: string;
-  error_note: string;
-  sign_time: string;
-  sign_string: string;
-}
-
-/** Validates the shape of a Click callback body (all fields arrive as strings). */
-function parseClickBody(body: unknown): ClickBody | null {
-  if (!isRecord(body)) return null;
-  const required = [
-    'click_trans_id',
-    'service_id',
-    'click_paydoc_id',
-    'merchant_trans_id',
-    'amount',
-    'action',
-    'error',
-    'sign_time',
-    'sign_string',
-  ] as const;
-  for (const key of required) {
-    if (body[key] === undefined || body[key] === null) return null;
-  }
-  const str = (v: unknown): string => String(v);
-  return {
-    click_trans_id: str(body.click_trans_id),
-    service_id: str(body.service_id),
-    click_paydoc_id: str(body.click_paydoc_id),
-    merchant_trans_id: str(body.merchant_trans_id),
-    merchant_prepare_id:
-      body.merchant_prepare_id !== undefined ? str(body.merchant_prepare_id) : undefined,
-    amount: str(body.amount),
-    action: str(body.action),
-    error: str(body.error),
-    error_note: body.error_note !== undefined ? str(body.error_note) : '',
-    sign_time: str(body.sign_time),
-    sign_string: str(body.sign_string),
-  };
-}
-
-/**
- * Click signature:
- *   md5(click_trans_id + service_id + SECRET_KEY + merchant_trans_id
- *       + [merchant_prepare_id (complete only)] + amount + action + sign_time)
- * MD5 is mandated by Click's protocol; it is used here only for request signing.
- */
-function verifyClickSignature(b: ClickBody, secret: string): boolean {
-  const raw =
-    b.click_trans_id +
-    b.service_id +
-    secret +
-    b.merchant_trans_id +
-    (b.action === '1' ? (b.merchant_prepare_id ?? '') : '') +
-    b.amount +
-    b.action +
-    b.sign_time;
-  const expected = crypto.createHash('md5').update(raw).digest('hex');
-  return safeEqual(expected, b.sign_string.toLowerCase());
-}
-
-async function handleClick(body: ClickBody): Promise<Record<string, unknown>> {
-  const base = {
-    click_trans_id: body.click_trans_id,
-    merchant_trans_id: body.merchant_trans_id,
-  };
-  const reply = (error: number, note: string, extra: Record<string, unknown> = {}) => ({
-    ...base,
-    ...extra,
-    error,
-    error_note: note,
-  });
-
-  if (!config.clickSecretKey || !verifyClickSignature(body, config.clickSecretKey)) {
-    return reply(CLICK_ERR.SIGN_FAILED, 'SIGN CHECK FAILED');
-  }
-  if (config.clickServiceId && body.service_id !== config.clickServiceId) {
-    return reply(CLICK_ERR.BAD_REQUEST, 'Unknown service_id');
-  }
-
-  const order = await findOrderById(body.merchant_trans_id);
-  if (!order) return reply(CLICK_ERR.ORDER_NOT_FOUND, 'Order not found');
-
-  const amount = Number.parseFloat(body.amount);
-  if (!Number.isFinite(amount) || Math.round(amount) !== Number(order.total_uzs)) {
-    return reply(CLICK_ERR.WRONG_AMOUNT, 'Incorrect parameter amount');
-  }
-
-  // ---- action 0: PREPARE ------------------------------------------------------
-  if (body.action === '0') {
-    if (order.status === 'paid') return reply(CLICK_ERR.ALREADY_PAID, 'Already paid');
-    if (order.status === 'cancelled' || order.status === 'refunded') {
-      return reply(CLICK_ERR.CANCELLED, 'Transaction cancelled');
-    }
-    if (order.status === 'pending') {
-      const updated = await transitionOrder(order.id, 'pending', {
-        status: 'processing',
-        payment_provider: 'click',
-        payment_transaction_id: body.click_trans_id,
-        payment_create_time: Date.now(),
-      });
-      if (!updated) return reply(CLICK_ERR.BAD_REQUEST, 'Order state changed, retry');
-    }
-    // `processing` => idempotent re-prepare.
-    return reply(CLICK_ERR.OK, 'Success', { merchant_prepare_id: order.id });
-  }
-
-  // ---- action 1: COMPLETE -----------------------------------------------------
-  if (body.action === '1') {
-    if (body.merchant_prepare_id !== order.id) {
-      return reply(CLICK_ERR.TX_NOT_FOUND, 'Transaction not found');
-    }
-    if (order.status === 'paid') {
-      return reply(CLICK_ERR.ALREADY_PAID, 'Already paid', {
-        merchant_confirm_id: order.id,
-      });
-    }
-    if (order.status !== 'processing' || order.payment_provider !== 'click') {
-      return reply(CLICK_ERR.TX_NOT_FOUND, 'Transaction not found');
-    }
-
-    // Click reports a failed payment with a negative `error` code.
-    if (Number(body.error) < 0) {
-      await transitionOrder(order.id, 'processing', {
-        status: 'cancelled',
-        payment_cancel_time: Date.now(),
-      });
-      return reply(CLICK_ERR.CANCELLED, 'Transaction cancelled');
-    }
-
-    const now = Date.now();
-    const updated = await transitionOrder(order.id, 'processing', {
-      status: 'paid',
-      payment_perform_time: now,
-      paid_at: new Date(now).toISOString(),
-    });
-    if (!updated) return reply(CLICK_ERR.BAD_REQUEST, 'Order state changed, retry');
-    return reply(CLICK_ERR.OK, 'Success', { merchant_confirm_id: order.id });
-  }
-
-  return reply(CLICK_ERR.ACTION_NOT_FOUND, 'Action not found');
-}
-
 // =============================================================================
 // 10. EXPRESS APP
 // =============================================================================
@@ -4292,8 +4139,7 @@ async function handleClick(body: ClickBody): Promise<Record<string, unknown>> {
 const app = express();
 app.set('trust proxy', 1); // Render sits behind a reverse proxy
 app.disable('x-powered-by');
-app.use(express.json({ limit: '2mb' })); // Telegram + Payme (JSON)
-app.use(express.urlencoded({ extended: false, limit: '1mb' })); // Click (form-encoded)
+app.use(express.json({ limit: '2mb' }));
 
 // Baseline HTTP security headers
 app.use((_req: Request, res: Response, next: NextFunction) => {
@@ -4303,24 +4149,32 @@ app.use((_req: Request, res: Response, next: NextFunction) => {
   next();
 });
 
-// CORS for Vercel frontend & local dev
+const ALLOWED_CORS_ORIGINS = new Set<string>();
+if (config.allowedOrigin) {
+  for (const item of config.allowedOrigin.split(',')) {
+    const cleaned = item.trim().replace(/\/+$/, '');
+    if (cleaned) ALLOWED_CORS_ORIGINS.add(cleaned);
+  }
+}
+if (config.miniAppUrl) {
+  try {
+    ALLOWED_CORS_ORIGINS.add(new URL(config.miniAppUrl).origin);
+  } catch {
+    // ignore malformed MINI_APP_URL
+  }
+}
+if (process.env.NODE_ENV !== 'production') {
+  ALLOWED_CORS_ORIGINS.add('http://localhost:3000');
+  ALLOWED_CORS_ORIGINS.add('http://127.0.0.1:3000');
+}
+
+// Strict CORS allowlist for configured frontend & Telegram Mini App origins
 app.use((req: Request, res: Response, next: NextFunction) => {
+  res.setHeader('Vary', 'Origin');
   const origin = req.header('origin');
-  if (config.allowedOrigin) {
-    const allowedList = config.allowedOrigin
-      .split(',')
-      .map((o) => o.trim().replace(/\/+$/, ''))
-      .filter(Boolean);
-    const normalizedReqOrigin = origin?.replace(/\/+$/, '');
-    if (normalizedReqOrigin && allowedList.includes(normalizedReqOrigin)) {
-      res.setHeader('Access-Control-Allow-Origin', origin as string);
-    } else if (allowedList.length > 0) {
-      res.setHeader('Access-Control-Allow-Origin', allowedList[0]);
-    }
-  } else if (origin) {
-    res.setHeader('Access-Control-Allow-Origin', origin);
-  } else {
-    res.setHeader('Access-Control-Allow-Origin', '*');
+  const normalizedReqOrigin = origin?.replace(/\/+$/, '');
+  if (normalizedReqOrigin && ALLOWED_CORS_ORIGINS.has(normalizedReqOrigin)) {
+    res.setHeader('Access-Control-Allow-Origin', normalizedReqOrigin);
   }
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, DELETE, OPTIONS');
   res.setHeader(
@@ -4689,26 +4543,48 @@ const requireAdmin: RequestHandler = (req, res, next) => {
   })().catch(next);
 };
 
-const DEFAULT_PROMOS = [
-  {
-    id: 'promo-1',
-    code: 'SCHOOL15',
-    type: 'percent',
-    value: 15,
-    expires_at: '2026-12-31',
-    active: true,
-    description: '15% off Back to School essentials',
-  },
-  {
-    id: 'promo-2',
-    code: 'MARVARID50',
-    type: 'fixed',
-    value: 50000,
-    expires_at: '2026-12-15',
-    active: true,
-    description: '50 000 UZS off any order over 200 000 UZS',
-  },
-];
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const PRODUCT_ID_RE = /^[a-zA-Z0-9_-]{1,80}$/;
+
+interface PromoRow {
+  id: string;
+  code: string;
+  type: 'percent' | 'fixed';
+  value: number;
+  expires_at: string;
+  active: boolean;
+  description: string;
+}
+
+let cachedPromosSnapshot: { rows: PromoRow[]; expiresAt: number } | null = null;
+const PROMO_CACHE_TTL_MS = 60_000;
+
+function isPromoActiveAndUnexpired(expiresAt: unknown): boolean {
+  if (typeof expiresAt !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(expiresAt)) {
+    return true;
+  }
+  const endOfDayMs = Date.parse(`${expiresAt}T23:59:59Z`);
+  return !Number.isFinite(endOfDayMs) || endOfDayMs >= Date.now();
+}
+
+async function getCachedActivePromos(): Promise<PromoRow[]> {
+  const now = Date.now();
+  if (cachedPromosSnapshot && now < cachedPromosSnapshot.expiresAt) {
+    return cachedPromosSnapshot.rows.filter((p) => p.active && isPromoActiveAndUnexpired(p.expires_at));
+  }
+  const { data, error } = await supabase
+    .from('promo_codes')
+    .select('id,code,type,value,expires_at,active,description')
+    .eq('active', true)
+    .order('created_at', { ascending: false });
+
+  if (error || !Array.isArray(data)) {
+    return [];
+  }
+  const rows = (data as PromoRow[]).filter((p) => p.active && isPromoActiveAndUnexpired(p.expires_at));
+  cachedPromosSnapshot = { rows, expiresAt: now + PROMO_CACHE_TTL_MS };
+  return rows;
+}
 
 /** Liveness probe. */
 app.get('/health', (_req: Request, res: Response) => {
@@ -4729,21 +4605,13 @@ app.get(
   }),
 );
 
-/** Public active promo codes (falls back to built-in promos if table not created yet). */
+/** Public active, unexpired promo codes (cached 60s). */
 app.get(
   '/api/promos',
   asyncHandler(async (_req, res) => {
-    const { data, error } = await supabase
-      .from('promo_codes')
-      .select('id,code,type,value,expires_at,active,description')
-      .eq('active', true)
-      .order('created_at', { ascending: false });
-
-    if (error) {
-      res.status(200).json({ ok: true, promos: DEFAULT_PROMOS });
-      return;
-    }
-    res.status(200).json({ ok: true, promos: data ?? [] });
+    const promos = await getCachedActivePromos();
+    res.setHeader('Cache-Control', 'public, max-age=30, stale-while-revalidate=120');
+    res.status(200).json({ ok: true, promos });
   }),
 );
 
@@ -4961,28 +4829,16 @@ app.post(
       }
     }
 
-    // Promo calculation
+    // Promo calculation (strictly active + unexpired promos)
     let discountUzs = 0;
     if (promoCode) {
-      let activePromo: { type: string; value: number; active: boolean } | undefined;
-      const { data: promoRow, error: promoErr } = await supabase
-        .from('promo_codes')
-        .select('type,value,active')
-        .eq('code', promoCode)
-        .eq('active', true)
-        .maybeSingle();
-
-      if (!promoErr && promoRow) {
-        activePromo = promoRow as { type: string; value: number; active: boolean };
-      } else {
-        activePromo = DEFAULT_PROMOS.find((p) => p.code === promoCode && p.active);
-      }
-
-      if (activePromo) {
+      const activePromos = await getCachedActivePromos();
+      const matchedPromo = activePromos.find((p) => p.code.toUpperCase() === promoCode);
+      if (matchedPromo) {
         discountUzs =
-          activePromo.type === 'percent'
-            ? Math.round((subtotalUzs * Number(activePromo.value)) / 100)
-            : Math.min(Number(activePromo.value), subtotalUzs);
+          matchedPromo.type === 'percent'
+            ? Math.round((subtotalUzs * Number(matchedPromo.value)) / 100)
+            : Math.min(Number(matchedPromo.value), subtotalUzs);
       }
     }
 
@@ -5127,30 +4983,6 @@ app.post(
       admin_verifications: initialVerif,
     });
 
-    let paymentUrl: string | null = null;
-    if (providerKey === 'payme' && config.paymeMerchantId && orderId) {
-      const encoded = Buffer.from(
-        `m=${config.paymeMerchantId};ac.order_id=${orderId};a=${Math.round(totalUzs) * 100}`,
-      ).toString('base64');
-      paymentUrl = `https://checkout.paycom.uz/${encoded}`;
-    } else if (
-      providerKey === 'click' &&
-      config.clickServiceId &&
-      config.clickMerchantId &&
-      orderId
-    ) {
-      paymentUrl =
-        `https://my.click.uz/services/pay?service_id=${encodeURIComponent(config.clickServiceId)}` +
-        `&merchant_id=${encodeURIComponent(config.clickMerchantId)}` +
-        `&amount=${Math.round(totalUzs)}` +
-        `&transaction_param=${encodeURIComponent(orderId)}`;
-    } else if (providerKey === 'uzum' && config.uzumCheckoutUrl && orderId) {
-      const sep = config.uzumCheckoutUrl.includes('?') ? '&' : '?';
-      paymentUrl =
-        `${config.uzumCheckoutUrl}${sep}order_id=${encodeURIComponent(orderId)}` +
-        `&amount=${Math.round(totalUzs)}`;
-    }
-
     const telegramReceiptUrl = buildTelegramReceiptDeepLink(orderId);
     const verificationProgress = getOrderVerificationProgress(fullOrderRow);
 
@@ -5182,7 +5014,6 @@ app.post(
         promo_code: insertedOrder.promo_code ?? promoCode ?? null,
         discount_uzs: insertedOrder.discount_uzs ?? discountUzs,
         items: insertedOrder.items ?? verifiedItems,
-        payment_url: paymentUrl,
         telegram_receipt_url: telegramReceiptUrl,
         qr_card_number: config.unifiedQrCardNumber,
         verification_progress: verificationProgress,
@@ -5241,13 +5072,25 @@ app.post(
     }
 
     const orderId = String(req.params.id ?? '').trim();
+    if (!UUID_RE.test(orderId)) {
+      res.status(400).json({ ok: false, error: 'Invalid order ID' });
+      return;
+    }
+
     const result = await withOrderLock(orderId, async () => {
       const existing = await findOrderById(orderId);
       if (!existing) {
         return { status: 404 as const, error: 'Order not found' };
       }
 
-      if (existing.user_uid && existing.user_uid !== verifiedUser.uid) {
+      const ownsByUid = Boolean(existing.user_uid && existing.user_uid === verifiedUser.uid);
+      const ownsByEmail = Boolean(
+        !existing.user_uid &&
+          verifiedUser.email &&
+          existing.user_email &&
+          existing.user_email.toLowerCase() === verifiedUser.email.toLowerCase(),
+      );
+      if (!ownsByUid && !ownsByEmail) {
         return { status: 403 as const, error: 'You cannot cancel another customer order' };
       }
       if (existing.status !== 'pending' && existing.status !== 'processing') {
@@ -5470,13 +5313,28 @@ app.post(
     const question =
       typeof body.question === 'string' ? body.question.trim().slice(0, 1000) : '';
     const lang = body.lang === 'uz' || body.lang === 'en' ? body.lang : 'ru';
-    const focusedProduct = isRecord(body.product) ? body.product : null;
+    const focusedProduct = isRecord(body.product)
+      ? {
+          id: String(body.product.id ?? '').slice(0, 64),
+          title: String(body.product.title ?? '').slice(0, 140),
+          category: String(body.product.category ?? '').slice(0, 60),
+          priceUzs: Number(body.product.priceUzs ?? 0) || 0,
+          ageSizes: isRecord(body.product.ageSizes)
+            ? Object.fromEntries(
+                Object.entries(body.product.ageSizes)
+                  .slice(0, 12)
+                  .map(([k, v]) => [String(k).slice(0, 20), Math.max(0, Number(v ?? 0) || 0)]),
+              )
+            : {},
+        }
+      : null;
     const history = Array.isArray(body.history)
       ? body.history
+          .slice(-6)
           .filter(isRecord)
           .map((h) => ({
-            role: String(h.role ?? 'user'),
-            text: String(h.text ?? ''),
+            role: h.role === 'model' ? 'model' : 'user',
+            text: String(h.text ?? '').slice(0, 300),
           }))
       : [];
 
@@ -5495,15 +5353,22 @@ app.post(
     }));
 
     const fallbackCatalog = Array.isArray(body.catalog)
-      ? body.catalog.filter(isRecord).map((c) => ({
-          id: String(c.id ?? ''),
-          title: String(c.title ?? ''),
-          category: String(c.category ?? ''),
-          priceUzs: Number(c.priceUzs ?? 0),
-          ageSizes: isRecord(c.ageSizes)
-            ? (c.ageSizes as Record<string, number>)
-            : {},
-        }))
+      ? body.catalog
+          .slice(0, 30)
+          .filter(isRecord)
+          .map((c) => ({
+            id: String(c.id ?? '').slice(0, 64),
+            title: String(c.title ?? '').slice(0, 140),
+            category: String(c.category ?? '').slice(0, 60),
+            priceUzs: Number(c.priceUzs ?? 0) || 0,
+            ageSizes: isRecord(c.ageSizes)
+              ? Object.fromEntries(
+                  Object.entries(c.ageSizes)
+                    .slice(0, 12)
+                    .map(([k, v]) => [String(k).slice(0, 20), Math.max(0, Number(v ?? 0) || 0)]),
+                )
+              : {},
+          }))
       : [];
 
     const effectiveCatalog = liveCatalog.length > 0 ? liveCatalog : fallbackCatalog;
@@ -5549,7 +5414,11 @@ app.get(
   '/api/orders/:id',
   orderLookupLimiter,
   asyncHandler(async (req, res) => {
-    const orderId = String(req.params.id ?? '');
+    const orderId = String(req.params.id ?? '').trim();
+    if (!UUID_RE.test(orderId)) {
+      res.status(404).json({ ok: false, error: 'Order not found' });
+      return;
+    }
     const order = await findOrderById(orderId);
     if (!order) {
       res.status(404).json({ ok: false, error: 'Order not found' });
@@ -5594,7 +5463,11 @@ app.patch(
   '/api/admin/products/:id',
   requireAdmin,
   asyncHandler(async (req, res) => {
-    const productId = String(req.params.id ?? '');
+    const productId = String(req.params.id ?? '').trim();
+    if (!PRODUCT_ID_RE.test(productId)) {
+      res.status(400).json({ ok: false, error: 'Invalid product ID' });
+      return;
+    }
     const body = isRecord(req.body) ? req.body : {};
     const patch: Record<string, unknown> = {};
 
@@ -5607,23 +5480,29 @@ app.patch(
     }
     if (isRecord(body.ageSizes)) {
       const sanitizedSizes: Record<string, number> = {};
-      for (const [rawKey, rawVal] of Object.entries(body.ageSizes)) {
+      for (const [rawKey, rawVal] of Object.entries(body.ageSizes).slice(0, 20)) {
         const cleanKey = rawKey.trim().slice(0, 32);
         if (!cleanKey) continue;
         const numVal = Math.floor(Number(rawVal));
-        sanitizedSizes[cleanKey] = Number.isFinite(numVal) && numVal >= 0 ? numVal : 0;
+        sanitizedSizes[cleanKey] =
+          Number.isFinite(numVal) && numVal >= 0 ? Math.min(numVal, 100_000) : 0;
       }
       if (Object.keys(sanitizedSizes).length > 0) {
         patch.age_sizes = sanitizedSizes;
       }
     }
     if (typeof body.title === 'string' && body.title.trim() !== '') {
-      patch.title = body.title.trim();
+      patch.title = body.title.trim().slice(0, 200);
     }
     if (typeof body.category === 'string' && body.category.trim() !== '') {
-      patch.category = body.category.trim();
+      patch.category = body.category.trim().slice(0, 100);
     }
-    if (typeof body.priceUzs === 'number' && Number.isSafeInteger(body.priceUzs) && body.priceUzs > 0) {
+    if (
+      typeof body.priceUzs === 'number' &&
+      Number.isSafeInteger(body.priceUzs) &&
+      body.priceUzs > 0 &&
+      body.priceUzs <= 100_000_000
+    ) {
       patch.price_uzs = body.priceUzs;
     }
 
@@ -5655,6 +5534,10 @@ app.post(
   requireAdmin,
   asyncHandler(async (req, res) => {
     const productId = String(req.params.id ?? '').trim();
+    if (!PRODUCT_ID_RE.test(productId)) {
+      res.status(400).json({ ok: false, error: 'Invalid product ID' });
+      return;
+    }
     const body = isRecord(req.body) ? req.body : {};
     const sizeRaw = typeof body.size === 'string' ? body.size.trim().slice(0, 32) : '';
 
@@ -5680,126 +5563,137 @@ app.post(
     const note = typeof body.note === 'string' ? body.note.trim().slice(0, 120) : '';
     const archiveIfEmpty = body.archiveIfEmpty !== false;
 
-    const { data: existing, error: fetchErr } = await supabase
-      .from('products')
-      .select('id,title,price_uzs,age_sizes,category,images,status,created_at')
-      .eq('id', productId)
-      .maybeSingle();
+    const result = await withOrderLock(`prod:${productId}`, async () => {
+      const { data: existing, error: fetchErr } = await supabase
+        .from('products')
+        .select('id,title,price_uzs,age_sizes,category,images,status,created_at')
+        .eq('id', productId)
+        .maybeSingle();
 
-    if (fetchErr) {
-      throw new Error(`Supabase product lookup failed: ${fetchErr.message}`);
-    }
-    if (!existing) {
-      res.status(404).json({ ok: false, error: 'Product not found' });
-      return;
-    }
+      if (fetchErr) {
+        throw new Error(`Supabase product lookup failed: ${fetchErr.message}`);
+      }
+      if (!existing) {
+        return { status: 404 as const, body: { ok: false, error: 'Product not found' } };
+      }
 
-    const rawSizes =
-      existing.age_sizes && typeof existing.age_sizes === 'object'
-        ? (existing.age_sizes as Record<string, unknown>)
-        : {};
-    const currentSizes: Record<string, number> = {};
-    for (const [k, v] of Object.entries(rawSizes)) {
-      const cleanK = k.trim();
-      if (!cleanK) continue;
-      currentSizes[cleanK] = Math.max(0, Math.floor(Number(v ?? 0) || 0));
-    }
+      const rawSizes =
+        existing.age_sizes && typeof existing.age_sizes === 'object'
+          ? (existing.age_sizes as Record<string, unknown>)
+          : {};
+      const currentSizes: Record<string, number> = {};
+      for (const [k, v] of Object.entries(rawSizes)) {
+        const cleanK = k.trim();
+        if (!cleanK) continue;
+        currentSizes[cleanK] = Math.max(0, Math.floor(Number(v ?? 0) || 0));
+      }
 
-    const availableQty = currentSizes[sizeRaw] ?? 0;
-    if (availableQty < quantity) {
-      res.status(400).json({
-        ok: false,
-        error: `Not enough stock for size ${sizeRaw} (available: ${availableQty})`,
-      });
-      return;
-    }
+      const availableQty = currentSizes[sizeRaw] ?? 0;
+      if (availableQty < quantity) {
+        return {
+          status: 400 as const,
+          body: {
+            ok: false,
+            error: `Not enough stock for size ${sizeRaw} (available: ${availableQty})`,
+          },
+        };
+      }
 
-    const basePrice = Math.max(0, Number(existing.price_uzs ?? 0) || 0);
-    const requestedPrice = Number(body.unitPriceUzs);
-    const unitPriceUzs =
-      Number.isFinite(requestedPrice) && requestedPrice >= 0
-        ? Math.round(requestedPrice)
-        : basePrice;
-    const totalUzs = unitPriceUzs * quantity;
-    const discountUzs = Math.max(0, (basePrice - unitPriceUzs) * quantity);
+      const basePrice = Math.max(0, Number(existing.price_uzs ?? 0) || 0);
+      const requestedPrice = Number(body.unitPriceUzs);
+      const unitPriceUzs =
+        Number.isFinite(requestedPrice) &&
+        requestedPrice >= 0 &&
+        requestedPrice <= 100_000_000
+          ? Math.round(requestedPrice)
+          : basePrice;
+      const totalUzs = unitPriceUzs * quantity;
+      const discountUzs = Math.max(0, (basePrice - unitPriceUzs) * quantity);
 
-    const updatedSizes: Record<string, number> = {
-      ...currentSizes,
-      [sizeRaw]: Math.max(0, availableQty - quantity),
-    };
-    const remainingTotal = Object.values(updatedSizes).reduce((sum, n) => sum + n, 0);
+      const updatedSizes: Record<string, number> = {
+        ...currentSizes,
+        [sizeRaw]: Math.max(0, availableQty - quantity),
+      };
+      const remainingTotal = Object.values(updatedSizes).reduce((sum, n) => sum + n, 0);
 
-    const productPatch: Record<string, unknown> = {
-      age_sizes: updatedSizes,
-    };
-    if (archiveIfEmpty && remainingTotal === 0 && existing.status !== 'archived') {
-      productPatch.status = 'archived';
-    }
+      const productPatch: Record<string, unknown> = {
+        age_sizes: updatedSizes,
+      };
+      if (archiveIfEmpty && remainingTotal === 0 && existing.status !== 'archived') {
+        productPatch.status = 'archived';
+      }
 
-    const { data: updatedProduct, error: updateErr } = await supabase
-      .from('products')
-      .update(productPatch)
-      .eq('id', productId)
-      .select('id,title,price_uzs,age_sizes,category,images,status,created_at')
-      .single();
+      const { data: updatedProduct, error: updateErr } = await supabase
+        .from('products')
+        .update(productPatch)
+        .eq('id', productId)
+        .select('id,title,price_uzs,age_sizes,category,images,status,created_at')
+        .single();
 
-    if (updateErr || !updatedProduct) {
-      throw new Error(`Supabase product stock update failed: ${updateErr?.message ?? 'Unknown error'}`);
-    }
+      if (updateErr || !updatedProduct) {
+        throw new Error(
+          `Supabase product stock update failed: ${updateErr?.message ?? 'Unknown error'}`,
+        );
+      }
 
-    const customerName = note ? `Оффлайн-продажа (${note})` : 'Оффлайн-продажа (Магазин)';
-    const orderItems = [
-      {
-        productId: String(existing.id),
-        title: String(existing.title ?? 'Item'),
-        size: sizeRaw,
-        quantity,
-        priceUzs: unitPriceUzs,
-      },
-    ];
+      const customerName = note ? `Оффлайн-продажа (${note})` : 'Оффлайн-продажа (Магазин)';
+      const orderItems = [
+        {
+          productId: String(existing.id),
+          title: String(existing.title ?? 'Item'),
+          size: sizeRaw,
+          quantity,
+          priceUzs: unitPriceUzs,
+        },
+      ];
 
-    const fullOrderPayload = {
-      total_uzs: totalUzs,
-      status: 'paid',
-      payment_provider: paymentProvider,
-      customer_name: customerName,
-      phone: 'В магазине',
-      delivery_method: 'pickup',
-      address: 'Магазин Marvarid Girls (Шайхантахурский р-н)',
-      promo_code: null,
-      discount_uzs: discountUzs,
-      items: orderItems,
-      paid_at: new Date().toISOString(),
-    };
+      const fullOrderPayload = {
+        total_uzs: totalUzs,
+        status: 'paid',
+        payment_provider: paymentProvider,
+        customer_name: customerName,
+        phone: 'В магазине',
+        delivery_method: 'pickup',
+        address: 'Магазин Marvarid Girls (Шайхантахурский р-н)',
+        promo_code: null,
+        discount_uzs: discountUzs,
+        items: orderItems,
+        paid_at: new Date().toISOString(),
+      };
 
-    let insertedOrder: Record<string, unknown> | null = null;
-    const { data: orderData, error: orderErr } = await supabase
-      .from('orders')
-      .insert(fullOrderPayload)
-      .select('*')
-      .single();
-
-    if (orderErr || !orderData) {
-      const { data: fallbackOrder, error: fallbackErr } = await supabase
+      let insertedOrder: Record<string, unknown> | null = null;
+      const { data: orderData, error: orderErr } = await supabase
         .from('orders')
-        .insert({
-          total_uzs: totalUzs,
-          status: 'paid',
-          payment_provider: paymentProvider,
-        })
+        .insert(fullOrderPayload)
         .select('*')
         .single();
 
-      if (fallbackErr || !fallbackOrder) {
-        throw new Error(`Supabase offline order insert failed: ${fallbackErr?.message ?? orderErr?.message}`);
-      }
-      insertedOrder = fallbackOrder as Record<string, unknown>;
-    } else {
-      insertedOrder = orderData as Record<string, unknown>;
-    }
+      if (orderErr || !orderData) {
+        const { data: fallbackOrder, error: fallbackErr } = await supabase
+          .from('orders')
+          .insert({
+            total_uzs: totalUzs,
+            status: 'paid',
+            payment_provider: paymentProvider,
+          })
+          .select('*')
+          .single();
 
-    cachedCatalogSnapshot = null;
-    res.status(200).json({ ok: true, product: updatedProduct, order: insertedOrder });
+        if (fallbackErr || !fallbackOrder) {
+          throw new Error(
+            `Supabase offline order insert failed: ${fallbackErr?.message ?? orderErr?.message}`,
+          );
+        }
+        insertedOrder = fallbackOrder as Record<string, unknown>;
+      } else {
+        insertedOrder = orderData as Record<string, unknown>;
+      }
+
+      cachedCatalogSnapshot = null;
+      return { status: 200 as const, body: { ok: true, product: updatedProduct, order: insertedOrder } };
+    });
+
+    res.status(result.status).json(result.body);
   }),
 );
 
@@ -5809,8 +5703,8 @@ app.delete(
   requireAdmin,
   asyncHandler(async (req, res) => {
     const productId = String(req.params.id ?? '').trim();
-    if (!productId) {
-      res.status(400).json({ ok: false, error: 'Missing product ID' });
+    if (!PRODUCT_ID_RE.test(productId)) {
+      res.status(400).json({ ok: false, error: 'Invalid product ID' });
       return;
     }
 
@@ -5941,7 +5835,11 @@ app.patch(
   '/api/admin/orders/:id',
   requireAdmin,
   asyncHandler(async (req, res) => {
-    const orderId = String(req.params.id ?? '');
+    const orderId = String(req.params.id ?? '').trim();
+    if (!UUID_RE.test(orderId)) {
+      res.status(400).json({ ok: false, error: 'Invalid order ID' });
+      return;
+    }
     const body = isRecord(req.body) ? req.body : {};
     const status = body.status;
     const allowed = ['pending', 'processing', 'paid', 'shipped', 'cancelled', 'refunded'];
@@ -6026,7 +5924,7 @@ app.get(
       .order('created_at', { ascending: false });
 
     if (error) {
-      res.status(200).json({ ok: true, promos: DEFAULT_PROMOS, storage: 'memory' });
+      res.status(200).json({ ok: true, promos: [], storage: 'supabase_uninitialized' });
       return;
     }
     res.status(200).json({ ok: true, promos: data ?? [], storage: 'supabase' });
@@ -6040,26 +5938,43 @@ app.post(
     const body = isRecord(req.body) ? req.body : {};
     const code = typeof body.code === 'string' ? body.code.trim().toUpperCase() : '';
     const type = body.type === 'fixed' ? 'fixed' : 'percent';
-    const value = Number(body.value ?? 0);
-    const expiresAt = typeof body.expiresAt === 'string' ? body.expiresAt : '2026-12-31';
-    const description =
-      typeof body.description === 'string'
-        ? body.description
-        : type === 'percent'
-        ? `${value}% off`
-        : `${value} UZS off`;
+    const rawValue = Math.round(Number(body.value ?? 0));
+    const expiresAt = typeof body.expiresAt === 'string' ? body.expiresAt.trim() : '2026-12-31';
 
-    if (!code || !Number.isFinite(value) || value <= 0) {
-      res.status(400).json({ ok: false, error: 'Invalid promo code payload' });
+    if (!/^[A-Z0-9_-]{3,32}$/.test(code)) {
+      res.status(400).json({ ok: false, error: 'Promo code must be 3-32 uppercase characters (A-Z, 0-9, -, _)' });
       return;
     }
+    if (!Number.isSafeInteger(rawValue)) {
+      res.status(400).json({ ok: false, error: 'Invalid promo discount value' });
+      return;
+    }
+    if (type === 'percent' && (rawValue < 1 || rawValue > 100)) {
+      res.status(400).json({ ok: false, error: 'Percent discount must be between 1 and 100' });
+      return;
+    }
+    if (type === 'fixed' && (rawValue < 1000 || rawValue > 10_000_000)) {
+      res.status(400).json({ ok: false, error: 'Fixed discount must be between 1 000 and 10 000 000 UZS' });
+      return;
+    }
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(expiresAt)) {
+      res.status(400).json({ ok: false, error: 'Expiration date must use YYYY-MM-DD format' });
+      return;
+    }
+
+    const description =
+      typeof body.description === 'string' && body.description.trim() !== ''
+        ? body.description.trim().slice(0, 200)
+        : type === 'percent'
+        ? `${rawValue}% off`
+        : `${rawValue} UZS off`;
 
     const { data, error } = await supabase
       .from('promo_codes')
       .insert({
         code,
         type,
-        value,
+        value: rawValue,
         expires_at: expiresAt,
         active: true,
         description,
@@ -6075,6 +5990,7 @@ app.post(
       return;
     }
 
+    cachedPromosSnapshot = null;
     res.status(201).json({ ok: true, promo: data });
   }),
 );
@@ -6083,7 +5999,11 @@ app.patch(
   '/api/admin/promos/:id',
   requireAdmin,
   asyncHandler(async (req, res) => {
-    const promoId = String(req.params.id ?? '');
+    const promoId = String(req.params.id ?? '').trim();
+    if (!UUID_RE.test(promoId)) {
+      res.status(400).json({ ok: false, error: 'Invalid promo ID' });
+      return;
+    }
     const body = isRecord(req.body) ? req.body : {};
     if (typeof body.active !== 'boolean') {
       res.status(400).json({ ok: false, error: 'Missing active boolean' });
@@ -6102,6 +6022,7 @@ app.patch(
       return;
     }
 
+    cachedPromosSnapshot = null;
     res.status(200).json({ ok: true, promo: data });
   }),
 );
@@ -6136,61 +6057,6 @@ app.post(
     handleTelegramUpdate(update).catch((err: unknown) => {
       console.error(`[telegram] update ${update.update_id} failed:`, err);
     });
-  }),
-);
-
-/**
- * Payment gateway webhook (Payme JSON-RPC or Click form callback).
- * Provider is auto-detected from the payload shape.
- */
-app.post(
-  '/api/payments/webhook',
-  asyncHandler(async (req, res) => {
-    const body: unknown = req.body;
-
-    // ---- Payme: JSON-RPC body with `method` ------------------------------------
-    if (isRecord(body) && typeof body.method === 'string') {
-      const id = (body.id as PaymeRequest['id']) ?? null;
-
-      // Payme expects HTTP 200 with a JSON-RPC error body, even for auth errors.
-      if (!verifyPaymeAuth(req)) {
-        res.status(200).json(paymeFail(id, PAYME_ERR.AUTH, 'Insufficient privileges'));
-        return;
-      }
-
-      const rpc: PaymeRequest = {
-        id,
-        method: body.method,
-        params: isRecord(body.params) ? body.params : {},
-      };
-
-      try {
-        res.status(200).json(paymeOk(id, await handlePaymeMethod(rpc)));
-      } catch (err) {
-        if (err instanceof PaymeError) {
-          res.status(200).json(paymeFail(id, err.code, err.message));
-          return;
-        }
-        throw err; // unexpected -> global error handler
-      }
-      return;
-    }
-
-    // ---- Click: form body with click_trans_id ----------------------------------
-    if (isRecord(body) && body.click_trans_id !== undefined) {
-      const click = parseClickBody(body);
-      if (!click) {
-        res.status(200).json({
-          error: CLICK_ERR.BAD_REQUEST,
-          error_note: 'Error in request from click',
-        });
-        return;
-      }
-      res.status(200).json(await handleClick(click));
-      return;
-    }
-
-    res.status(400).json({ ok: false, error: 'Unrecognized payment payload' });
   }),
 );
 
@@ -6269,6 +6135,47 @@ const server: Server = app.listen(config.port, () => {
   console.log(`[server] Marvarid Girls backend listening on :${config.port}`);
   void syncTelegramBotSetup();
 });
+
+// Periodic in-memory TTL sweep to prevent unbounded map growth over long uptimes
+setInterval(() => {
+  const now = Date.now();
+  for (const [k, s] of pendingSessions) {
+    if (now - s.createdAt > SESSION_TTL_MS) pendingSessions.delete(k);
+  }
+  for (const [k, s] of pendingOwnerPhotoTarget) {
+    if (now > s.expiresAt) pendingOwnerPhotoTarget.delete(k);
+  }
+  for (const [k, s] of pendingReceiptOrderByUser) {
+    if (now > s.expiresAt) pendingReceiptOrderByUser.delete(k);
+  }
+  for (const [k, s] of pendingReceiptMediaByUser) {
+    if (now > s.expiresAt) pendingReceiptMediaByUser.delete(k);
+  }
+  for (const [k, exp] of authorizedOwnerSessions) {
+    if (now > exp) authorizedOwnerSessions.delete(k);
+  }
+  for (const [k, s] of ownerSecretFailures) {
+    if (now > s.resetAt) ownerSecretFailures.delete(k);
+  }
+  for (const [k, s] of tgCustomerRateLimit) {
+    if (now > s.resetAt) tgCustomerRateLimit.delete(k);
+  }
+  for (const [k, s] of failedAdminAuthMap) {
+    if (now > s.resetAt) failedAdminAuthMap.delete(k);
+  }
+  for (const [k, s] of orderAccountHits) {
+    if (now > s.resetAt) orderAccountHits.delete(k);
+  }
+  for (const [k, s] of tgGoogleLinkSessions) {
+    if (now > s.expiresAt) tgGoogleLinkSessions.delete(k);
+  }
+  for (const [k, s] of verifiedTgGoogleLinksByTgUid) {
+    if (now > s.expiresAt) verifiedTgGoogleLinksByTgUid.delete(k);
+  }
+  if (orderMetaFallbackCache.size > 1500) {
+    orderMetaFallbackCache.clear();
+  }
+}, 10 * 60 * 1000).unref();
 
 function shutdown(signal: string): void {
   console.log(`[server] ${signal} received, shutting down…`);

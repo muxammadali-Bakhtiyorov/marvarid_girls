@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { lazy, Suspense, useEffect, useState, type FormEvent } from 'react';
 import {
   CheckCircle2,
   Clock,
@@ -17,7 +17,10 @@ import {
 import { getLocalizedProductText, TRANSLATIONS, type Language } from '../i18n/translations';
 import type { AuthUserProfile, Order, OrderStatus } from '../types/store';
 import { formatUZS, splitAddressAndMapsUrl, STORE_GOOGLE_MAPS_URL } from '../utils/format';
-import { LocationPickerModal } from './LocationPickerModal';
+
+const LocationPickerModal = lazy(() =>
+  import('./LocationPickerModal').then((m) => ({ default: m.LocationPickerModal })),
+);
 
 interface ProfileViewProps {
   lang: Language;
@@ -573,18 +576,6 @@ export function ProfileView({
                               </a>
                             )}
 
-                            {order.paymentUrl && order.paymentProvider !== 'QR' && (
-                              <a
-                                href={order.paymentUrl}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="px-3.5 py-2 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors"
-                              >
-                                <span>{t.cart.openPaymentApp(order.paymentProvider)}</span>
-                                <ExternalLink className="w-3.5 h-3.5" />
-                              </a>
-                            )}
-
                             {confirmCancelId === order.id ? (
                               <div className="inline-flex items-center gap-2">
                                 <button
@@ -655,13 +646,17 @@ export function ProfileView({
         </div>
       </div>
 
-      <LocationPickerModal
-        lang={lang}
-        isOpen={isMapPickerOpen}
-        initialAddress={defaultAddress}
-        onConfirm={(formatted) => setDefaultAddress(formatted)}
-        onClose={() => setIsMapPickerOpen(false)}
-      />
+      {isMapPickerOpen && (
+        <Suspense fallback={null}>
+          <LocationPickerModal
+            lang={lang}
+            isOpen={isMapPickerOpen}
+            initialAddress={defaultAddress}
+            onConfirm={(formatted) => setDefaultAddress(formatted)}
+            onClose={() => setIsMapPickerOpen(false)}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }

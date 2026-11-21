@@ -123,6 +123,11 @@ async function startServer() {
   const app = express();
   app.set('trust proxy', 1);
   app.disable('x-powered-by');
+  app.use((_req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    next();
+  });
   app.use(express.json({ limit: '1mb' }));
 
   app.get('/health', (_req: Request, res: Response) => {
@@ -178,24 +183,26 @@ async function startServer() {
 
     const catalogLines = Array.isArray(body.catalog)
       ? body.catalog.slice(0, 25).map((item) => {
-          const sizes = item.ageSizes
+          const sizes = item.ageSizes && typeof item.ageSizes === 'object'
             ? Object.entries(item.ageSizes)
+                .slice(0, 12)
                 .filter(([, v]) => Number(v) > 0)
-                .map(([k, v]) => `${k}:${v}`)
+                .map(([k, v]) => `${String(k).slice(0, 16)}:${Math.floor(Number(v))}`)
                 .join(',')
             : '0';
-          return `${item.title ?? 'Item'}|${item.category ?? ''}|${Number(
-            item.priceUzs ?? 0,
+          return `${String(item.title ?? 'Item').slice(0, 80)}|${String(item.category ?? '').slice(0, 40)}|${Math.max(
+            0,
+            Math.round(Number(item.priceUzs ?? 0) || 0),
           )}|${sizes}`;
         })
       : [];
 
-    const focusedProduct = body.product
+    const focusedProduct = body.product && typeof body.product === 'object'
       ? `\nFocused: ${JSON.stringify({
-          title: body.product.title,
-          priceUzs: body.product.priceUzs,
-          ageSizes: body.product.ageSizes,
-          fabric: body.product.fabric,
+          title: String(body.product.title ?? '').slice(0, 120),
+          priceUzs: Math.max(0, Math.round(Number(body.product.priceUzs ?? 0) || 0)),
+          ageSizes: body.product.ageSizes ?? {},
+          fabric: String(body.product.fabric ?? '').slice(0, 160),
         })}`
       : '';
 

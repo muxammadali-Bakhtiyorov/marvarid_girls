@@ -137,13 +137,10 @@ export interface TranslationBundle {
     deliveryRow: string;
     deliveryYandexRate: string;
     free: string;
-    payWith: (total: string, provider: string) => string;
-    openPaymentApp: (provider: string) => string;
     checkPaymentStatus: string;
     checkingStatus: string;
     paymentStatusPaid: string;
     paymentStatusPending: string;
-    paymentPendingHint: (provider: string) => string;
     qrPaymentTitle: string;
     qrPaymentDesc: string;
     placeOrderQr: (total: string) => string;
@@ -158,11 +155,6 @@ export interface TranslationBundle {
     awaitingReceiptStatus: string;
     receiptReviewStatus: (approved: number, required: number) => string;
     paymentStatusCancelled: string;
-    paymentSubtitles: {
-      Click: string;
-      Payme: string;
-      Uzum: string;
-    };
     submittingOrder: string;
     nameRequiredError: string;
     phoneRequiredError: string;
@@ -315,7 +307,6 @@ export interface TranslationBundle {
     productUpdated: (title: string) => string;
   };
   location: {
-    openOnMap: string;
     googleMaps: string;
     yandexMaps: string;
   };
@@ -563,14 +554,10 @@ export const TRANSLATIONS: Record<Language, TranslationBundle> = {
       deliveryRow: 'Доставка',
       deliveryYandexRate: 'Яндекс (по тарифу)',
       free: 'Бесплатно',
-      payWith: (total) => `Оформить заказ · ${total}`,
-      openPaymentApp: (provider) => `Перейти к оплате в ${provider}`,
       checkPaymentStatus: 'Проверить статус оплаты',
       checkingStatus: 'Проверяем...',
       paymentStatusPaid: 'Оплачено',
       paymentStatusPending: 'Ожидает оплаты',
-      paymentPendingHint: () =>
-        'Отправьте фото или PDF-чек оплаты в наш Telegram-бот — после проверки статус обновится автоматически.',
       qrPaymentTitle: 'Оплата по Единому QR-коду',
       qrPaymentDesc:
         'Работает во всех банковских и платёжных приложениях Узбекистана. После оформления откроется QR-код, а чек (фото или PDF) нужно отправить в наш Telegram-бот.',
@@ -588,11 +575,6 @@ export const TRANSLATIONS: Record<Language, TranslationBundle> = {
       receiptReviewStatus: (approved, required) =>
         `Чек на проверке (${approved}/${required} админов)`,
       paymentStatusCancelled: 'Заказ отменён',
-      paymentSubtitles: {
-        Click: 'Uzcard / Humo',
-        Payme: 'Paycom касса',
-        Uzum: 'Uzum Bank',
-      },
       submittingOrder: 'Оформляем заказ...',
       nameRequiredError: 'Укажите ваше имя и фамилию (минимум 2 символа).',
       phoneRequiredError: 'Введите корректный номер телефона (например, +998 90 123 45 67).',
@@ -754,7 +736,6 @@ export const TRANSLATIONS: Record<Language, TranslationBundle> = {
       productUpdated: (title) => `Товар обновлён: «${title}»`,
     },
     location: {
-      openOnMap: 'Открыть на карте',
       googleMaps: 'Google Карты',
       yandexMaps: 'Яндекс Карты',
     },
@@ -931,10 +912,7 @@ export const TRANSLATIONS: Record<Language, TranslationBundle> = {
         care: 'Стирать с изнаночной стороны при 30°C.',
       },
     },
-    promoDescriptions: {
-      'promo-1': 'Скидка 15% на школьную и повседневную коллекцию',
-      'promo-2': 'Скидка 50 000 сум на заказ от 200 000 сум',
-    },
+    promoDescriptions: {},
   },
 
   uz: {
@@ -1081,14 +1059,10 @@ export const TRANSLATIONS: Record<Language, TranslationBundle> = {
       deliveryRow: 'Yetkazib berish',
       deliveryYandexRate: 'Yandex tarifi bo‘yicha',
       free: 'Bepul',
-      payWith: (total) => `Buyurtmani tasdiqlash · ${total}`,
-      openPaymentApp: (provider) => `${provider} orqali to‘lash`,
       checkPaymentStatus: 'To‘lov holatini tekshirish',
       checkingStatus: 'Tekshirilmoqda...',
       paymentStatusPaid: 'To‘langan',
       paymentStatusPending: 'To‘lov kutilmoqda',
-      paymentPendingHint: () =>
-        'To‘lov cheki (rasm yoki PDF) ni Telegram botimizga yuboring — tekshiruvdan so‘ng holat avtomatik yangilanadi.',
       qrPaymentTitle: 'Yagona QR-kod orqali to‘lov',
       qrPaymentDesc:
         'O‘zbekistondagi barcha bank va to‘lov ilovalarida ishlaydi. Buyurtmadan so‘ng QR-kod chiqadi, to‘lov chekini (rasm yoki PDF) Telegram botga yuborasiz.',
@@ -1106,11 +1080,6 @@ export const TRANSLATIONS: Record<Language, TranslationBundle> = {
       receiptReviewStatus: (approved, required) =>
         `Chek tekshirilmoqda (${approved}/${required} admin)`,
       paymentStatusCancelled: 'Buyurtma bekor qilingan',
-      paymentSubtitles: {
-        Click: 'Uzcard / Humo',
-        Payme: 'Paycom kassa',
-        Uzum: 'Uzum Bank',
-      },
       submittingOrder: 'Buyurtma yuborilmoqda...',
       nameRequiredError: 'Ism va familiyangizni kiriting (kamida 2 harf).',
       phoneRequiredError: 'To‘g‘ri telefon raqamini kiriting (masalan, +998 90 123 45 67).',
@@ -1272,7 +1241,6 @@ export const TRANSLATIONS: Record<Language, TranslationBundle> = {
       productUpdated: (title) => `Mahsulot yangilandi: «${title}»`,
     },
     location: {
-      openOnMap: 'Xaritada ochish',
       googleMaps: 'Google Maps',
       yandexMaps: 'Yandex Xarita',
     },
@@ -1449,10 +1417,7 @@ export const TRANSLATIONS: Record<Language, TranslationBundle> = {
         care: '30°C da teskari ag‘darib yuving.',
       },
     },
-    promoDescriptions: {
-      'promo-1': 'Maktab va kundalik kiyimlar uchun 15% chegirma',
-      'promo-2': '200 000 so‘mdan yuqori buyurtmaga 50 000 so‘m chegirma',
-    },
+    promoDescriptions: {},
   },
 
   en: {
@@ -1599,14 +1564,10 @@ export const TRANSLATIONS: Record<Language, TranslationBundle> = {
       deliveryRow: 'Delivery',
       deliveryYandexRate: 'Yandex rate',
       free: 'Free',
-      payWith: (total) => `Place Order · ${total}`,
-      openPaymentApp: (provider) => `Pay now with ${provider}`,
       checkPaymentStatus: 'Refresh payment status',
       checkingStatus: 'Checking...',
       paymentStatusPaid: 'Paid',
       paymentStatusPending: 'Awaiting payment',
-      paymentPendingHint: () =>
-        'Send your payment receipt screenshot or PDF in Telegram so admins can verify it.',
       qrPaymentTitle: 'Unified QR Code Payment',
       qrPaymentDesc:
         'Works with any banking or payment app in Uzbekistan. After placing the order, scan the Unified QR code and send your receipt photo or PDF to our Telegram bot.',
@@ -1624,11 +1585,6 @@ export const TRANSLATIONS: Record<Language, TranslationBundle> = {
       receiptReviewStatus: (approved, required) =>
         `Receipt under review (${approved}/${required} admins)`,
       paymentStatusCancelled: 'Order Cancelled',
-      paymentSubtitles: {
-        Click: 'Uzcard / Humo',
-        Payme: 'Paycom checkout',
-        Uzum: 'Uzum Bank',
-      },
       submittingOrder: 'Placing order...',
       nameRequiredError: 'Please enter your full name (at least 2 characters).',
       phoneRequiredError: 'Please enter a valid phone number (e.g. +998 90 123 45 67).',
@@ -1790,7 +1746,6 @@ export const TRANSLATIONS: Record<Language, TranslationBundle> = {
       productUpdated: (title) => `Product updated: ${title}`,
     },
     location: {
-      openOnMap: 'Open on map',
       googleMaps: 'Google Maps',
       yandexMaps: 'Yandex Maps',
     },
@@ -1967,10 +1922,7 @@ export const TRANSLATIONS: Record<Language, TranslationBundle> = {
         care: 'Machine wash inside out at 30°C.',
       },
     },
-    promoDescriptions: {
-      'promo-1': '15% off Back to School essentials',
-      'promo-2': '50 000 UZS off any order over 200 000 UZS',
-    },
+    promoDescriptions: {},
   },
 };
 

@@ -326,10 +326,10 @@ export function LocationPickerModal({
   const handleSelectSuggestion = (item: NominatimResult) => {
     const lat = Number(item.lat);
     const lng = Number(item.lon);
-    if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
+    if (!Number.isFinite(lat) || !Number.isFinite(lng) || lat < -90 || lat > 90 || lng < -180 || lng > 180) return;
 
     const cleanLabel = formatNominatimLabel(item) || item.display_name;
-    setResolvedAddress(cleanLabel);
+    setResolvedAddress(cleanLabel.slice(0, 180));
     setSearchQuery('');
     setSuggestions([]);
     moveDeliveryPin({ lat, lng }, 16, false);
@@ -345,7 +345,10 @@ export function LocationPickerModal({
     navigator.geolocation.getCurrentPosition(
       (pos) => {
         setIsLocating(false);
-        moveDeliveryPin({ lat: pos.coords.latitude, lng: pos.coords.longitude }, 16, true);
+        const { latitude, longitude } = pos.coords;
+        if (Number.isFinite(latitude) && Number.isFinite(longitude) && latitude >= -90 && latitude <= 90 && longitude >= -180 && longitude <= 180) {
+          moveDeliveryPin({ lat: latitude, lng: longitude }, 16, true);
+        }
       },
       () => {
         setIsLocating(false);
@@ -405,8 +408,9 @@ export function LocationPickerModal({
             <Search className="w-4 h-4 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
               type="text"
+              maxLength={150}
               value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
+              onChange={(e) => setSearchQuery(e.target.value.slice(0, 150))}
               placeholder={t.mapPicker.searchPlaceholder}
               className="w-full pl-9 pr-3 py-2.5 rounded-xl border border-zinc-200 bg-zinc-50 focus:bg-white focus:border-zinc-900 focus:outline-none text-sm transition-colors"
             />
@@ -493,8 +497,9 @@ export function LocationPickerModal({
             <input
               id="map-picker-landmark"
               type="text"
+              maxLength={120}
               value={landmarkNote}
-              onChange={(e) => setLandmarkNote(e.target.value)}
+              onChange={(e) => setLandmarkNote(e.target.value.slice(0, 120))}
               placeholder={t.mapPicker.landmarkPlaceholder}
               className="w-full px-3 py-2 rounded-lg border border-zinc-200 bg-white text-sm focus:border-zinc-900 focus:outline-none"
             />

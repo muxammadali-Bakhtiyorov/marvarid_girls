@@ -92,7 +92,6 @@ export interface Order {
   totalUzs: number;
   discountUzs: number;
   promoCode?: string;
-  paymentUrl?: string | null;
   telegramReceiptUrl?: string | null;
   qrCardNumber?: string | null;
   verificationProgress?: OrderVerificationProgress;

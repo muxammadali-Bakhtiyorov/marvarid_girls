@@ -25,6 +25,27 @@ export function extractAddressCoords(address: string): { lat: number; lng: numbe
   return { lat, lng };
 }
 
+export function sanitizeSafeUrl(
+  raw: unknown,
+  { allowRelative = false }: { allowRelative?: boolean } = {},
+): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 2048) return null;
+  if (allowRelative && trimmed.startsWith('/') && !trimmed.startsWith('//')) {
+    return trimmed;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      return parsed.toString();
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
 export function splitAddressAndMapsUrl(address: string): {
   displayAddress: string;
   mapsUrl: string | null;
@@ -38,7 +59,7 @@ export function splitAddressAndMapsUrl(address: string): {
   const cleanText = address.slice(0, match.index).trim();
   return {
     displayAddress: cleanText || address,
-    mapsUrl: match[1],
+    mapsUrl: sanitizeSafeUrl(match[1]),
   };
 }
 

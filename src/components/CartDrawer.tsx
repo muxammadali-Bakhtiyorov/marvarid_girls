@@ -10,6 +10,7 @@ import {
   Plus,
   QrCode,
   RefreshCw,
+  ShieldCheck,
   ShoppingBag,
   Sparkles,
   Trash2,
@@ -662,10 +663,13 @@ export function CartDrawer({
             {!user ? (
               <div className="space-y-4 pt-4 border-t border-zinc-200">
                 <div className="p-4 rounded-xl bg-zinc-50 border border-zinc-200 space-y-3">
-                  <div className="space-y-1">
-                    <h3 className="font-display text-base font-bold text-zinc-950">
-                      {t.cart.signInToCheckoutTitle}
-                    </h3>
+                  <div className="space-y-1.5">
+                    <div className="flex items-center gap-2">
+                      <ShieldCheck className="w-4 h-4 text-rose-600 shrink-0" />
+                      <h3 className="font-display text-base font-bold text-zinc-950">
+                        {t.cart.signInToCheckoutTitle}
+                      </h3>
+                    </div>
                     <p className="text-xs text-zinc-600 leading-relaxed">
                       {t.cart.signInToCheckoutDesc}
                     </p>
@@ -702,9 +706,19 @@ export function CartDrawer({
             ) : (
               <>
                 <div className="space-y-4 pt-4 border-t border-zinc-200">
-                  <h3 className="font-display text-base font-bold text-zinc-950">
-                    {t.cart.fastCheckout}
-                  </h3>
+                  <div className="space-y-1.5">
+                    <h3 className="font-display text-base font-bold text-zinc-950">
+                      {t.cart.fastCheckout}
+                    </h3>
+                    {user.provider === 'google' && user.email && (
+                      <div className="flex items-center gap-1.5 text-xs text-emerald-700 bg-emerald-50 border border-emerald-200/80 rounded-lg px-2.5 py-1.5">
+                        <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+                        <span className="truncate font-medium">
+                          {t.auth.verifiedAccountBadge}: {user.email}
+                        </span>
+                      </div>
+                    )}
+                  </div>
 
                   <div className="grid grid-cols-2 gap-2.5">
                     <button

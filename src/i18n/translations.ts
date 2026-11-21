@@ -345,6 +345,9 @@ export interface TranslationBundle {
     signOut: string;
     telegramConnected: string;
     adminBadge: string;
+    verifiedAccountBadge: string;
+    signInRequiredOrder: string;
+    popupBlockedHint: string;
     signInFailed: string;
     adminRestrictedTitle: string;
     adminRestrictedDesc: string;
@@ -580,9 +583,9 @@ export const TRANSLATIONS: Record<Language, TranslationBundle> = {
       nameRequiredError: 'Укажите ваше имя и фамилию (минимум 2 символа).',
       phoneRequiredError: 'Введите корректный номер телефона (например, +998 90 123 45 67).',
       addressRequiredError: 'Укажите адрес для Яндекс Доставки.',
-      signInToCheckoutTitle: 'Войдите, чтобы оформить заказ',
+      signInToCheckoutTitle: 'Войдите через Google, чтобы оформить заказ',
       signInToCheckoutDesc:
-        'Каталог доступен всем без входа. Авторизация нужна для сохранения и отслеживания ваших заказов.',
+        'Каталог доступен всем без входа. Подтверждение через Google защищает магазин от бот-заказов и сохраняет вашу историю покупок.',
     },
     admin: {
       kicker: 'Панель управления · Операции магазина',
@@ -767,6 +770,9 @@ export const TRANSLATIONS: Record<Language, TranslationBundle> = {
       signOut: 'Выйти',
       telegramConnected: 'Аккаунт Telegram',
       adminBadge: 'Администратор',
+      verifiedAccountBadge: 'Подтверждённый Google-аккаунт',
+      signInRequiredOrder: 'Для оформления заказа войдите через Google-аккаунт.',
+      popupBlockedHint: 'Браузер заблокировал всплывающее окно — перенаправляем на вход Google...',
       signInFailed: 'Не удалось выполнить вход через Google. Попробуйте ещё раз.',
       adminRestrictedTitle: 'Доступ ограничен',
       adminRestrictedDesc:
@@ -1078,9 +1084,9 @@ export const TRANSLATIONS: Record<Language, TranslationBundle> = {
       nameRequiredError: 'Ism va familiyangizni kiriting (kamida 2 harf).',
       phoneRequiredError: 'To‘g‘ri telefon raqamini kiriting (masalan, +998 90 123 45 67).',
       addressRequiredError: 'Yandex yetkazib berish manzilini kiriting.',
-      signInToCheckoutTitle: 'Buyurtma berish uchun tizimga kiring',
+      signInToCheckoutTitle: 'Buyurtma berish uchun Google orqali kiring',
       signInToCheckoutDesc:
-        'Katalogni kirishsiz ko‘rish mumkin. Buyurtmalarni saqlash va kuzatish uchun Google orqali kiring.',
+        'Katalogni kirishsiz ko‘rish mumkin. Google orqali tasdiqlash do‘konni bot-buyurtmalardan himoya qiladi va xaridlar tarixini saqlaydi.',
     },
     admin: {
       kicker: 'Admin panel · Do‘kon boshqaruvi',
@@ -1265,6 +1271,9 @@ export const TRANSLATIONS: Record<Language, TranslationBundle> = {
       signOut: 'Chiqish',
       telegramConnected: 'Telegram akkaunt',
       adminBadge: 'Admin',
+      verifiedAccountBadge: 'Tasdiqlangan Google hisobi',
+      signInRequiredOrder: 'Buyurtma berish uchun Google akkauntingiz bilan kiring.',
+      popupBlockedHint: 'Brauzer oynani blokladi — Google kirish sahifasiga yo‘naltirilmoqda...',
       signInFailed: 'Google orqali kirib bo‘lmadi. Qaytadan urinib ko‘ring.',
       adminRestrictedTitle: 'Kirish cheklangan',
       adminRestrictedDesc:
@@ -1576,9 +1585,9 @@ export const TRANSLATIONS: Record<Language, TranslationBundle> = {
       nameRequiredError: 'Please enter your full name (at least 2 characters).',
       phoneRequiredError: 'Please enter a valid phone number (e.g. +998 90 123 45 67).',
       addressRequiredError: 'Please enter your Yandex delivery address.',
-      signInToCheckoutTitle: 'Sign in to complete your purchase',
+      signInToCheckoutTitle: 'Sign in with Google to place your order',
       signInToCheckoutDesc:
-        'Browsing the catalog is free without an account. Sign in with Google so you can track and manage your orders.',
+        'Browsing the catalog is open to everyone. Google verification protects checkout from spam bots and lets you track your orders.',
     },
     admin: {
       kicker: 'Admin Workspace · Store Operations',
@@ -1763,6 +1772,9 @@ export const TRANSLATIONS: Record<Language, TranslationBundle> = {
       signOut: 'Sign Out',
       telegramConnected: 'Telegram Account',
       adminBadge: 'Admin',
+      verifiedAccountBadge: 'Verified Google Account',
+      signInRequiredOrder: 'Please sign in with your Google account to place an order.',
+      popupBlockedHint: 'Popup was blocked — redirecting to Google sign-in...',
       signInFailed: 'Google sign-in could not be completed. Please try again.',
       adminRestrictedTitle: 'Admin Access Required',
       adminRestrictedDesc:

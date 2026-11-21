@@ -33,6 +33,7 @@ import { getLocalizedProductText, TRANSLATIONS, type Language } from './i18n/tra
 import {
   auth,
   checkIsAdminInFirestore,
+  resolveGoogleRedirectResult,
   saveUserContactDoc,
   signInWithGoogle,
   signOutGoogle,
@@ -297,6 +298,7 @@ export default function App() {
   // Initialize Telegram WebApp SDK + subscribe to Firebase Auth
   useEffect(() => {
     initTelegramWebApp();
+    void resolveGoogleRedirectResult().catch(() => {});
 
     if (isTelegramMiniApp()) {
       const tgUser = getTelegramUser();
@@ -500,10 +502,19 @@ export default function App() {
     try {
       await signInWithGoogle();
     } catch (err) {
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code?: unknown }).code)
+          : '';
       const msg = err instanceof Error ? err.message : '';
-      if (!msg.includes('popup-closed-by-user')) {
-        showToast(t.auth.signInFailed, 'error');
+      if (
+        code === 'auth/popup-closed-by-user' ||
+        code === 'auth/cancelled-popup-request' ||
+        msg.includes('popup-closed-by-user')
+      ) {
+        return;
       }
+      showToast(t.auth.signInFailed, 'error');
     } finally {
       setIsSigningIn(false);
     }
@@ -721,6 +732,11 @@ export default function App() {
     discountUzs: number;
     totalUzs: number;
   }): Promise<Order> => {
+    if (!userProfile || (!isTelegramMiniApp() && userProfile.provider !== 'google')) {
+      showToast(t.auth.signInRequiredOrder, 'error');
+      throw new Error(t.auth.signInRequiredOrder);
+    }
+
     if (apiBaseUrl !== null) {
       const createdOrder = await createOrderApi(apiBaseUrl, {
         customerName: payload.customerName,

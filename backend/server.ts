@@ -4346,6 +4346,15 @@ const orderLookupLimiter = createRateLimiter(5 * 60 * 1000, 60);
 const aiAskLimiter = createRateLimiter(5 * 60 * 1000, 30);
 const failedAdminAuthMap = new Map<string, { fails: number; resetAt: number }>();
 
+const ORDER_ACCOUNT_WINDOW_MS = 10 * 60 * 1000;
+const ORDER_ACCOUNT_MAX_PER_WINDOW = 4;
+const ORDER_ACCOUNT_COOLDOWN_MS = 12 * 1000;
+const MAX_ACTIVE_UNPAID_ORDERS_PER_USER = 3;
+const orderAccountHits = new Map<
+  string,
+  { count: number; resetAt: number; lastOrderAt: number }
+>();
+
 // =============================================================================
 // AUTHENTICATION HELPERS (Firebase Google ID Tokens & Telegram Mini App InitData)
 // =============================================================================
@@ -4397,12 +4406,19 @@ async function verifyFirebaseIdToken(idToken: string): Promise<VerifiedUser | nu
       iat?: number;
       email?: string;
       email_verified?: boolean;
+      firebase?: { sign_in_provider?: string };
     };
 
     if (header.alg !== 'RS256' || !header.kid) return null;
     if (payload.aud !== config.firebaseProjectId) return null;
     if (payload.iss !== `https://securetoken.google.com/${config.firebaseProjectId}`) return null;
     if (!payload.sub || typeof payload.sub !== 'string') return null;
+    if (
+      payload.firebase?.sign_in_provider &&
+      payload.firebase.sign_in_provider !== 'google.com'
+    ) {
+      return null;
+    }
 
     const nowSec = Math.floor(Date.now() / 1000);
     if (typeof payload.exp !== 'number' || payload.exp <= nowSec - 30) return null;
@@ -4606,8 +4622,39 @@ app.post(
   asyncHandler(async (req, res) => {
     const verifiedUser = await extractVerifiedUser(req);
     if (!verifiedUser) {
-      res.status(401).json({ ok: false, error: 'Please sign in with Google or Telegram to place an order.' });
+      res.status(401).json({
+        ok: false,
+        error: 'Для оформления заказа необходимо войти через Google-аккаунт (защита от ботов).',
+      });
       return;
+    }
+
+    if (verifiedUser.provider === 'google' && (!verifiedUser.email || !verifiedUser.emailVerified)) {
+      res.status(403).json({
+        ok: false,
+        error: 'Требуется подтверждённый Google-аккаунт с действующим email.',
+      });
+      return;
+    }
+
+    // Per-account anti-bot cooldown & burst limit
+    const nowMs = Date.now();
+    const acctEntry = orderAccountHits.get(verifiedUser.uid);
+    if (acctEntry && nowMs <= acctEntry.resetAt) {
+      if (nowMs - acctEntry.lastOrderAt < ORDER_ACCOUNT_COOLDOWN_MS) {
+        res.status(429).json({
+          ok: false,
+          error: 'Пожалуйста, подождите 10–15 секунд перед оформлением следующего заказа.',
+        });
+        return;
+      }
+      if (acctEntry.count >= ORDER_ACCOUNT_MAX_PER_WINDOW) {
+        res.status(429).json({
+          ok: false,
+          error: 'Превышен лимит заказов за 10 минут. Попробуйте чуть позже.',
+        });
+        return;
+      }
     }
 
     const body = isRecord(req.body) ? req.body : {};
@@ -4642,7 +4689,7 @@ app.post(
       .filter(isRecord)
       .map((item) => ({
         productId: String(item.productId ?? ''),
-        size: String(item.size ?? '').toLowerCase(),
+        size: String(item.size ?? '').trim().slice(0, 32),
         quantity: Math.floor(Number(item.quantity ?? 0)),
       }))
       .filter(
@@ -4656,6 +4703,26 @@ app.post(
 
     if (requestedItems.length === 0) {
       res.status(400).json({ ok: false, error: 'Invalid cart items' });
+      return;
+    }
+
+    // Anti-bot cap: prevent accumulating unpaid orders to drain inventory
+    const { count: activeUnpaidCount, error: activeCountErr } = await supabase
+      .from('orders')
+      .select('id', { count: 'exact', head: true })
+      .eq('user_uid', verifiedUser.uid)
+      .in('status', ['pending', 'processing']);
+
+    if (
+      !activeCountErr &&
+      typeof activeUnpaidCount === 'number' &&
+      activeUnpaidCount >= MAX_ACTIVE_UNPAID_ORDERS_PER_USER
+    ) {
+      res.status(429).json({
+        ok: false,
+        error:
+          'У вас уже есть 3 неоплаченных заказа. Оплатите или отмените один из них в профиле перед новым заказом.',
+      });
       return;
     }
 
@@ -4688,11 +4755,17 @@ app.post(
         res.status(400).json({ ok: false, error: 'One or more products are unavailable' });
         return;
       }
-      const available = Number(prod.age_sizes[reqItem.size] ?? 0);
+      const ageSizesMap = isRecord(prod.age_sizes) ? prod.age_sizes : {};
+      const matchedSizeKey = Object.prototype.hasOwnProperty.call(ageSizesMap, reqItem.size)
+        ? reqItem.size
+        : Object.keys(ageSizesMap).find(
+            (k) => k.toLowerCase() === reqItem.size.toLowerCase(),
+          ) ?? reqItem.size;
+      const available = Number(ageSizesMap[matchedSizeKey] ?? 0);
       if (available < reqItem.quantity) {
         res.status(409).json({
           ok: false,
-          error: `Insufficient stock for ${prod.title} (${reqItem.size})`,
+          error: `Insufficient stock for ${prod.title} (${matchedSizeKey})`,
         });
         return;
       }
@@ -4700,10 +4773,23 @@ app.post(
       verifiedItems.push({
         productId: prod.id,
         title: prod.title,
-        size: reqItem.size,
+        size: matchedSizeKey,
         quantity: reqItem.quantity,
         priceUzs: Number(prod.price_uzs),
       });
+    }
+
+    // Record validated order attempt in per-account anti-bot tracker
+    if (orderAccountHits.size > 5000) orderAccountHits.clear();
+    if (!acctEntry || nowMs > acctEntry.resetAt) {
+      orderAccountHits.set(verifiedUser.uid, {
+        count: 1,
+        resetAt: nowMs + ORDER_ACCOUNT_WINDOW_MS,
+        lastOrderAt: nowMs,
+      });
+    } else {
+      acctEntry.count += 1;
+      acctEntry.lastOrderAt = nowMs;
     }
 
     // Promo calculation

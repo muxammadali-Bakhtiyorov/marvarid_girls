@@ -14,10 +14,11 @@ interface AssistantDrawerProps {
   onClose: () => void;
 }
 
-const BOT_USERNAME = (import.meta.env.VITE_TELEGRAM_BOT_USERNAME ?? '')
-  .toString()
-  .trim()
-  .replace(/^@/, '');
+const BOT_USERNAME =
+  (import.meta.env.VITE_TELEGRAM_BOT_USERNAME ?? 'marvarid_gurlsbot')
+    .toString()
+    .trim()
+    .replace(/^@/, '') || 'marvarid_gurlsbot';
 
 export function AssistantDrawer({
   lang,

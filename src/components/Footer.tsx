@@ -1,8 +1,7 @@
 import { ExternalLink, MapPin } from 'lucide-react';
 import { TRANSLATIONS, type Language } from '../i18n/translations';
-import type { AgeSizeKey, CategoryFilter } from '../types/store';
+import type { AgeSizeKey, CategoryFilter, StandardAgeSizeKey } from '../types/store';
 import { STORE_GOOGLE_MAPS_URL, STORE_YANDEX_MAPS_URL } from '../utils/format';
-import { PaymentLogoStrip } from './PaymentBadges';
 
 interface FooterProps {
   lang: Language;
@@ -15,7 +14,7 @@ interface FooterProps {
   onOpenAdmin: () => void;
 }
 
-const AGE_KEYS: AgeSizeKey[] = ['8-9y', '10-11y', '12-13y', '14-16y'];
+const AGE_KEYS: StandardAgeSizeKey[] = ['8-9y', '10-11y', '12-13y', '14-16y'];
 
 export function Footer({
   lang,
@@ -57,9 +56,9 @@ export function Footer({
             <p className="text-xs text-zinc-600 leading-relaxed">
               {t.footer.tagline}
             </p>
-            <div className="pt-1">
-              <PaymentLogoStrip size="sm" />
-            </div>
+            <p className="text-[11px] font-medium text-zinc-500">
+              {t.promises.payTitle}
+            </p>
           </div>
 
           <div className="space-y-2.5">

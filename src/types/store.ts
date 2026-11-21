@@ -1,4 +1,6 @@
-export type AgeSizeKey = '8-9y' | '10-11y' | '12-13y' | '14-16y';
+export type StandardAgeSizeKey = '8-9y' | '10-11y' | '12-13y' | '14-16y';
+
+export type AgeSizeKey = string;
 
 export type CategoryFilter = 'All' | 'Hoodies' | 'Dresses' | 'Denim' | 'Sets' | 'Sale';
 
@@ -10,9 +12,16 @@ export type OrderStatus = 'pending' | 'processing' | 'paid' | 'shipped' | 'cance
 
 export type OfflinePaymentMethod = 'Cash' | 'Card' | 'Transfer';
 
-export type PaymentProvider = 'Click' | 'Payme' | 'Uzum' | OfflinePaymentMethod;
+export type PaymentProvider = 'QR' | OfflinePaymentMethod | 'Click' | 'Payme' | 'Uzum';
 
 export type DeliveryMethod = 'courier' | 'pickup';
+
+export interface OrderVerificationProgress {
+  approvedCount: number;
+  requiredCount: number;
+  rejected: boolean;
+  receiptSubmitted: boolean;
+}
 
 export interface AuthUserProfile {
   uid: string;
@@ -82,12 +91,16 @@ export interface Order {
   discountUzs: number;
   promoCode?: string;
   paymentUrl?: string | null;
+  telegramReceiptUrl?: string | null;
+  qrCardNumber?: string | null;
+  verificationProgress?: OrderVerificationProgress;
+  rejectionReason?: string | null;
   createdAt: string;
   items: OrderItem[];
 }
 
 export interface AgeSizeSpec {
-  key: AgeSizeKey;
+  key: StandardAgeSizeKey;
   ageLabel: string;
   heightCm: string;
   chestCm: string;

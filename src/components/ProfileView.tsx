@@ -6,6 +6,7 @@ import {
   LogOut,
   MapPin,
   Package,
+  QrCode,
   RefreshCw,
   ShieldCheck,
   ShoppingBag,
@@ -90,6 +91,7 @@ export function ProfileView({
   const [isMapPickerOpen, setIsMapPickerOpen] = useState(false);
   const [confirmCancelId, setConfirmCancelId] = useState<string | null>(null);
   const [cancellingId, setCancellingId] = useState<string | null>(null);
+  const [expandedQrOrderId, setExpandedQrOrderId] = useState<string | null>(null);
 
   useEffect(() => {
     setDisplayName(user?.displayName ?? '');
@@ -382,7 +384,14 @@ export function ProfileView({
                           </div>
                           <div className={`inline-flex items-center gap-1.5 text-xs font-semibold ${statusInfo.tone}`}>
                             {statusInfo.icon}
-                            <span>{statusInfo.label}</span>
+                            <span>
+                              {order.status === 'processing' && order.verificationProgress?.receiptSubmitted
+                                ? t.profile.receiptUnderReview(
+                                    order.verificationProgress.approvedCount,
+                                    order.verificationProgress.requiredCount,
+                                  )
+                                : statusInfo.label}
+                            </span>
                           </div>
                         </div>
 
@@ -390,7 +399,11 @@ export function ProfileView({
                           <div className="text-base font-bold text-rose-600 tabular-nums">
                             {formatUZS(order.totalUzs, lang)}
                           </div>
-                          <div className="text-xs text-zinc-500">{order.paymentProvider}</div>
+                          <div className="text-xs text-zinc-500">
+                            {order.paymentProvider === 'QR'
+                              ? t.admin.qrPaymentLabel
+                              : order.paymentProvider}
+                          </div>
                         </div>
                       </div>
 
@@ -454,49 +467,120 @@ export function ProfileView({
                         </div>
                       </div>
 
-                      {canCancel && (
-                        <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
-                          {order.paymentUrl && (
-                            <a
-                              href={order.paymentUrl}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="px-3.5 py-2 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors"
-                            >
-                              <span>{t.cart.openPaymentApp(order.paymentProvider)}</span>
-                              <ExternalLink className="w-3.5 h-3.5" />
-                            </a>
-                          )}
+                      {(order.status === 'cancelled' || order.status === 'refunded') &&
+                        order.rejectionReason && (
+                          <div className="p-2.5 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-800">
+                            {order.rejectionReason}
+                          </div>
+                        )}
 
-                          {confirmCancelId === order.id ? (
-                            <div className="inline-flex items-center gap-2">
+                      {canCancel && (
+                        <div className="space-y-3 pt-1">
+                          <div className="flex flex-wrap items-center justify-end gap-2">
+                            {order.paymentProvider === 'QR' && (
                               <button
                                 type="button"
-                                disabled={cancellingId === order.id}
-                                onClick={() => void handleConfirmCancel(order.id)}
-                                className="px-3.5 py-2 rounded-lg bg-rose-600 hover:bg-rose-700 disabled:opacity-60 text-white text-xs font-semibold cursor-pointer"
+                                onClick={() =>
+                                  setExpandedQrOrderId((prev) =>
+                                    prev === order.id ? null : order.id,
+                                  )
+                                }
+                                className="px-3.5 py-2 rounded-lg border border-zinc-200 hover:border-zinc-900 text-zinc-800 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
                               >
-                                {cancellingId === order.id
-                                  ? t.profile.cancellingBtn
-                                  : t.profile.confirmCancelBtn}
+                                <QrCode className="w-3.5 h-3.5 text-rose-600" />
+                                <span>
+                                  {expandedQrOrderId === order.id
+                                    ? t.profile.hideQrCardBtn
+                                    : t.profile.showQrCardBtn}
+                                </span>
                               </button>
+                            )}
+
+                            {(order.paymentProvider === 'QR' || order.telegramReceiptUrl) && (
+                              <a
+                                href={
+                                  order.telegramReceiptUrl ||
+                                  `https://t.me/marvarid_gurlsbot?start=pay_${encodeURIComponent(order.id)}`
+                                }
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="px-3.5 py-2 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors"
+                              >
+                                <span>{t.profile.sendReceiptTgBtn}</span>
+                                <ExternalLink className="w-3.5 h-3.5" />
+                              </a>
+                            )}
+
+                            {order.paymentUrl && order.paymentProvider !== 'QR' && (
+                              <a
+                                href={order.paymentUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="px-3.5 py-2 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors"
+                              >
+                                <span>{t.cart.openPaymentApp(order.paymentProvider)}</span>
+                                <ExternalLink className="w-3.5 h-3.5" />
+                              </a>
+                            )}
+
+                            {confirmCancelId === order.id ? (
+                              <div className="inline-flex items-center gap-2">
+                                <button
+                                  type="button"
+                                  disabled={cancellingId === order.id}
+                                  onClick={() => void handleConfirmCancel(order.id)}
+                                  className="px-3.5 py-2 rounded-lg bg-rose-600 hover:bg-rose-700 disabled:opacity-60 text-white text-xs font-semibold cursor-pointer"
+                                >
+                                  {cancellingId === order.id
+                                    ? t.profile.cancellingBtn
+                                    : t.profile.confirmCancelBtn}
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={cancellingId === order.id}
+                                  onClick={() => setConfirmCancelId(null)}
+                                  className="px-3 py-2 rounded-lg border border-zinc-200 text-zinc-700 text-xs font-semibold cursor-pointer"
+                                >
+                                  {t.profile.keepOrderBtn}
+                                </button>
+                              </div>
+                            ) : (
                               <button
                                 type="button"
-                                disabled={cancellingId === order.id}
-                                onClick={() => setConfirmCancelId(null)}
-                                className="px-3 py-2 rounded-lg border border-zinc-200 text-zinc-700 text-xs font-semibold cursor-pointer"
+                                onClick={() => setConfirmCancelId(order.id)}
+                                className="px-3.5 py-2 rounded-lg border border-zinc-200 hover:border-rose-300 hover:bg-rose-50 text-zinc-700 hover:text-rose-700 text-xs font-semibold transition-colors cursor-pointer"
                               >
-                                {t.profile.keepOrderBtn}
+                                {t.profile.cancelUnpaidBtn}
                               </button>
+                            )}
+                          </div>
+
+                          {expandedQrOrderId === order.id && (
+                            <div className="p-3.5 rounded-xl bg-zinc-50 border border-zinc-200 flex flex-col sm:flex-row items-center gap-4">
+                              <img
+                                src="/assets/payment-qr.webp"
+                                alt="Marvarid Girls QR"
+                                className="w-36 h-auto rounded-lg border border-zinc-200 bg-white p-1.5 shrink-0"
+                              />
+                              <div className="space-y-1.5 text-xs text-zinc-700 min-w-0">
+                                <div className="font-bold text-zinc-950">{t.cart.qrScanTitle}</div>
+                                <div className="font-mono font-semibold text-zinc-900">
+                                  {order.qrCardNumber || '8888 0124 6579 5503'}
+                                </div>
+                                <p className="text-[11px] text-zinc-500 leading-relaxed">
+                                  {t.cart.qrScanHint}
+                                </p>
+                                <a
+                                  href="/assets/payment-qr.pdf"
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="inline-flex items-center gap-1 text-[11px] font-semibold text-rose-600 hover:text-rose-700"
+                                >
+                                  <span>{t.cart.downloadQrPdfBtn}</span>
+                                  <ExternalLink className="w-3 h-3" />
+                                </a>
+                              </div>
                             </div>
-                          ) : (
-                            <button
-                              type="button"
-                              onClick={() => setConfirmCancelId(order.id)}
-                              className="px-3.5 py-2 rounded-lg border border-zinc-200 hover:border-rose-300 hover:bg-rose-50 text-zinc-700 hover:text-rose-700 text-xs font-semibold transition-colors cursor-pointer"
-                            >
-                              {t.profile.cancelUnpaidBtn}
-                            </button>
                           )}
                         </div>
                       )}

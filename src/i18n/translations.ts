@@ -1,3 +1,5 @@
+import type { StandardAgeSizeKey } from '../types/store';
+
 export type Language = 'ru' | 'uz' | 'en';
 
 export interface ProductTranslation {
@@ -97,7 +99,7 @@ export interface TranslationBundle {
     footerNote: string;
     close: string;
   };
-  ageLabels: Record<'8-9y' | '10-11y' | '12-13y' | '14-16y', string>;
+  ageLabels: Record<StandardAgeSizeKey, string>;
   cart: {
     title: string;
     confirmedTitle: (id: string) => string;
@@ -142,6 +144,20 @@ export interface TranslationBundle {
     paymentStatusPaid: string;
     paymentStatusPending: string;
     paymentPendingHint: (provider: string) => string;
+    qrPaymentTitle: string;
+    qrPaymentDesc: string;
+    placeOrderQr: (total: string) => string;
+    qrScanTitle: string;
+    qrScanHint: string;
+    qrCardLabel: string;
+    qrOrderIdLabel: string;
+    copyBtn: string;
+    copiedBtn: string;
+    sendReceiptTgBtn: string;
+    downloadQrPdfBtn: string;
+    awaitingReceiptStatus: string;
+    receiptReviewStatus: (approved: number, required: number) => string;
+    paymentStatusCancelled: string;
     paymentSubtitles: {
       Click: string;
       Payme: string;
@@ -253,6 +269,23 @@ export interface TranslationBundle {
     revenueBreakdown: (onlineFormatted: string, offlineFormatted: string) => string;
     offlineCustomerDefault: (note?: string) => string;
     offlineStoreBadge: string;
+    qrPaymentLabel: string;
+    receiptBadgeChecking: (approved: number, required: number) => string;
+    receiptBadgeWaiting: string;
+    editBtn: string;
+    editModalTitle: string;
+    editModalSubtitle: string;
+    editTitleLabel: string;
+    editCategoryLabel: string;
+    editPriceLabel: string;
+    editSizesLabel: string;
+    editSizeNamePlaceholder: string;
+    addSizeBtn: string;
+    saveProductBtn: string;
+    savingProductBtn: string;
+    titleRequiredError: string;
+    sizeRequiredError: string;
+    sizeDuplicateError: string;
   };
   footer: {
     tagline: string;
@@ -279,6 +312,7 @@ export interface TranslationBundle {
     productDeleted: (imagesCount: number) => string;
     cleanupDeleted: (productsCount: number, imagesCount: number) => string;
     offlineSaleRecorded: (title: string, size: string, totalFormatted: string) => string;
+    productUpdated: (title: string) => string;
   };
   location: {
     openOnMap: string;
@@ -339,6 +373,10 @@ export interface TranslationBundle {
     orderCancelledToast: (id: string) => string;
     statusLabels: Record<'pending' | 'processing' | 'paid' | 'shipped' | 'cancelled' | 'refunded', string>;
     trackHint: string;
+    sendReceiptTgBtn: string;
+    receiptUnderReview: (approved: number, required: number) => string;
+    showQrCardBtn: string;
+    hideQrCardBtn: string;
   };
   assistant: {
     title: string;
@@ -422,9 +460,9 @@ export const TRANSLATIONS: Record<Language, TranslationBundle> = {
       swapTitle: 'Лёгкий обмен размера за 14 дней',
       swapDesc:
         'Ребёнок быстро растёт? Обменяйте неношеную вещь с бирками на размер больше или меньше в течение 14 дней.',
-      payTitle: 'Оплата через Payme, Click и Uzum',
+      payTitle: 'Оплата по Единому QR-коду',
       payDesc:
-        'Быстрая оплата привычными сервисами Узбекистана и натуральные дышащие ткани на каждый день.',
+        'Быстрая оплата по единому QR-коду через любое банковское или платёжное приложение Узбекистана с проверкой чека в Telegram.',
     },
     pdp: {
       backToCatalog: 'Назад в каталог',
@@ -472,8 +510,8 @@ export const TRANSLATIONS: Record<Language, TranslationBundle> = {
     cart: {
       title: 'Корзина',
       confirmedTitle: (id) => `Заказ #${id} оформлен`,
-      confirmedDesc: (provider) =>
-        `Счёт на оплату через ${provider} сформирован. Наша команда в Ташкенте уже готовит ваш заказ.`,
+      confirmedDesc: () =>
+        'Оплатите заказ по Единому QR-коду в любом банковском приложении и отправьте чек в Telegram-бот.',
       customer: 'Покупатель',
       phone: 'Телефон',
       delivery: 'Доставка',
@@ -484,12 +522,12 @@ export const TRANSLATIONS: Record<Language, TranslationBundle> = {
         'Выберите нужный возраст на любой модели, чтобы добавить её в корзину и оформить заказ за минуту.',
       browseOutfits: 'Выбрать одежду',
       sizeLabel: (size) => `Размер: ${size}`,
-      promoLabel: 'Промокод (попробуйте SCHOOL15 или MARVARID50)',
+      promoLabel: 'Промокод',
       promoPlaceholder: 'Введите промокод',
       apply: 'Применить',
       appliedPromo: (code, discount) => `Промокод ${code} применён (−${discount})`,
       remove: 'Удалить',
-      promoInvalid: 'Код не найден или отключён. Попробуйте SCHOOL15 или MARVARID50.',
+      promoInvalid: 'Промокод не найден или неактивен.',
       fastCheckout: 'Быстрое оформление',
       courierTitle: 'Яндекс Доставка',
       courierSub: 'По тарифу Яндекс',
@@ -502,20 +540,37 @@ export const TRANSLATIONS: Record<Language, TranslationBundle> = {
       phoneLabel: 'Номер телефона (+998)',
       addressLabel: 'Адрес для Яндекс Доставки',
       addressPlaceholder: 'Район, улица, ориентир / квартира',
-      paymentMethodLabel: 'Способ оплаты (Payme / Click / Uzum)',
+      paymentMethodLabel: 'Способ оплаты',
       subtotal: 'Товары',
       promoRow: (code) => `Скидка (${code})`,
       deliveryRow: 'Доставка',
       deliveryYandexRate: 'Яндекс (по тарифу)',
       free: 'Бесплатно',
-      payWith: (total, provider) => `Оформить и оплатить ${total} · ${provider}`,
+      payWith: (total) => `Оформить заказ · ${total}`,
       openPaymentApp: (provider) => `Перейти к оплате в ${provider}`,
       checkPaymentStatus: 'Проверить статус оплаты',
       checkingStatus: 'Проверяем...',
       paymentStatusPaid: 'Оплачено',
       paymentStatusPending: 'Ожидает оплаты',
-      paymentPendingHint: (provider) =>
-        `Заказ сохранён для оплаты через ${provider}. Менеджер свяжется с вами для подтверждения и отправки.`,
+      paymentPendingHint: () =>
+        'Отправьте фото или PDF-чек оплаты в наш Telegram-бот — после проверки статус обновится автоматически.',
+      qrPaymentTitle: 'Оплата по Единому QR-коду',
+      qrPaymentDesc:
+        'Работает во всех банковских и платёжных приложениях Узбекистана. После оформления откроется QR-код, а чек (фото или PDF) нужно отправить в наш Telegram-бот.',
+      placeOrderQr: (total) => `Оформить заказ · ${total}`,
+      qrScanTitle: 'Оплатите заказ по Единому QR-коду',
+      qrScanHint:
+        'Отсканируйте QR в любом банковском/платёжном приложении или переведите сумму на карту ниже, затем отправьте фото или PDF чека в Telegram.',
+      qrCardLabel: 'Карта бизнеса по QR',
+      qrOrderIdLabel: 'ID заказа (для чека)',
+      copyBtn: 'Копировать',
+      copiedBtn: 'Скопировано',
+      sendReceiptTgBtn: 'Отправить чек в Telegram',
+      downloadQrPdfBtn: 'Открыть QR в PDF',
+      awaitingReceiptStatus: 'Ожидается оплата по QR и отправка чека в Telegram',
+      receiptReviewStatus: (approved, required) =>
+        `Чек на проверке (${approved}/${required} админов)`,
+      paymentStatusCancelled: 'Заказ отменён',
       paymentSubtitles: {
         Click: 'Uzcard / Humo',
         Payme: 'Paycom касса',
@@ -631,6 +686,23 @@ export const TRANSLATIONS: Record<Language, TranslationBundle> = {
       offlineCustomerDefault: (note) =>
         note ? `Оффлайн-продажа (${note})` : 'Оффлайн-продажа (Магазин)',
       offlineStoreBadge: 'Оффлайн (в магазине)',
+      qrPaymentLabel: 'Единый QR',
+      receiptBadgeChecking: (approved, required) => `Чек: ${approved}/${required} адм.`,
+      receiptBadgeWaiting: 'Ожидает чек',
+      editBtn: 'Изменить',
+      editModalTitle: 'Редактировать товар',
+      editModalSubtitle: 'Измените название, цену, категорию, названия размеров и остатки.',
+      editTitleLabel: 'Название товара',
+      editCategoryLabel: 'Категория',
+      editPriceLabel: 'Цена (сум)',
+      editSizesLabel: 'Размеры одежды и остаток (шт.)',
+      editSizeNamePlaceholder: 'Размер (напр. 8-9y, S, 128)',
+      addSizeBtn: 'Добавить размер',
+      saveProductBtn: 'Сохранить изменения',
+      savingProductBtn: 'Сохраняем...',
+      titleRequiredError: 'Укажите название товара.',
+      sizeRequiredError: 'Добавьте хотя бы один размер с названием.',
+      sizeDuplicateError: 'Названия размеров не должны повторяться.',
     },
     footer: {
       tagline: 'Стильная и удобная одежда на каждый день для девочек 8–16 лет по всему Узбекистану.',
@@ -662,6 +734,7 @@ export const TRANSLATIONS: Record<Language, TranslationBundle> = {
         `Удалено товаров: ${productsCount}, очищено фото в R2: ${imagesCount}`,
       offlineSaleRecorded: (title, size, totalFormatted) =>
         `Продажа учтена: «${title}» (${size}) · +${totalFormatted}`,
+      productUpdated: (title) => `Товар обновлён: «${title}»`,
     },
     location: {
       openOnMap: 'Открыть на карте',
@@ -723,13 +796,18 @@ export const TRANSLATIONS: Record<Language, TranslationBundle> = {
       orderCancelledToast: (id) => `Заказ #${id} отменён, товары возвращены на склад`,
       statusLabels: {
         pending: 'Ожидает оплаты',
-        processing: 'В обработке',
+        processing: 'Проверка чека',
         paid: 'Оплачен',
         shipped: 'Отправлен',
         cancelled: 'Отменён',
         refunded: 'Возврат',
       },
-      trackHint: 'Статус обновляется автоматически после оплаты через Payme, Click или Uzum.',
+      trackHint: 'Статус обновляется автоматически, как только администраторы проверят ваш чек оплаты по Единому QR-коду.',
+      sendReceiptTgBtn: 'Отправить чек в Telegram',
+      receiptUnderReview: (approved, required) =>
+        `Чек проверяется администраторами (${approved}/${required})`,
+      showQrCardBtn: 'Показать Единый QR',
+      hideQrCardBtn: 'Скрыть QR',
     },
     assistant: {
       title: 'AI-консультант и поддержка',
@@ -742,7 +820,7 @@ export const TRANSLATIONS: Record<Language, TranslationBundle> = {
       sendBtn: 'Отправить',
       thinking: 'AI печатает ответ...',
       welcomeMessage:
-        'Здравствуйте! Я помощник Marvarid Girls. Спросите меня о размерах, ценах, наличии, доставке Яндексом, самовывозе или оплате через Payme / Click / Uzum.',
+        'Здравствуйте! Я помощник Marvarid Girls. Спросите меня о размерах, ценах, наличии, доставке Яндексом, самовывозе или оплате по Единому QR-коду.',
       productContextLabel: (title) => `Товар: ${title}`,
       clearContext: 'Сбросить товар',
       quickQuestionsProduct: [
@@ -752,7 +830,7 @@ export const TRANSLATIONS: Record<Language, TranslationBundle> = {
       ],
       quickQuestionsTroubleshoot: [
         'Как отменить неоплаченный заказ?',
-        'Не прошла оплата Payme / Click — что делать?',
+        'Как оплатить по Единому QR-коду и отправить чек?',
         'Где находится самовывоз и сколько стоит Яндекс Доставка?',
       ],
       openTelegramBot: 'Открыть чат в Telegram-боте',
@@ -881,9 +959,9 @@ export const TRANSLATIONS: Record<Language, TranslationBundle> = {
       swapTitle: '14 kun ichida oson almashtirish',
       swapDesc:
         'Qizingiz tez o‘syaptimi? Kiyilmagan va yorliqli kiyimni 14 kun ichida boshqa o‘lchamga almashtirib beramiz.',
-      payTitle: 'Payme, Click va Uzum orqali to‘lov',
+      payTitle: 'Yagona QR-kod orqali to‘lov',
       payDesc:
-        'O‘zbekistondagi qulay to‘lov ilovalari orqali tezkor to‘lov hamda nafas oladigan tabiiy paxta matolar.',
+        'O‘zbekistondagi istalgan bank yoki to‘lov ilovasida yagona QR-kod orqali qulay to‘lov va Telegramda chek tasdig‘i.',
     },
     pdp: {
       backToCatalog: 'Katalogga qaytish',
@@ -929,9 +1007,9 @@ export const TRANSLATIONS: Record<Language, TranslationBundle> = {
     },
     cart: {
       title: 'Savat',
-      confirmedTitle: (id) => `Buyurtma #${id} tasdiqlandi`,
-      confirmedDesc: (provider) =>
-        `${provider} orqali to‘lov so‘rovi tayyor. Toshkentdagi jamoamiz buyurtmangizni yig‘moqda.`,
+      confirmedTitle: (id) => `Buyurtma #${id} rasmiylashtirildi`,
+      confirmedDesc: () =>
+        'Istalgan bank ilovasida Yagona QR-kod orqali to‘lov qiling va chekni Telegram botga yuboring.',
       customer: 'Mijoz',
       phone: 'Telefon',
       delivery: 'Yetkazish',
@@ -942,12 +1020,12 @@ export const TRANSLATIONS: Record<Language, TranslationBundle> = {
         'Istalgan kiyimdan yosh o‘lchamini tanlab savatga qo‘shing va bir zumda buyurtma bering.',
       browseOutfits: 'Kiyimlarni ko‘rish',
       sizeLabel: (size) => `O‘lcham: ${size}`,
-      promoLabel: 'Promokod (SCHOOL15 yoki MARVARID50 ni sinab ko‘ring)',
+      promoLabel: 'Promokod',
       promoPlaceholder: 'Kodni kiriting',
       apply: 'Qo‘llash',
       appliedPromo: (code, discount) => `${code} qo‘llandi (−${discount})`,
       remove: 'O‘chirish',
-      promoInvalid: 'Kod topilmadi yoki faol emas. SCHOOL15 yoki MARVARID50 ni kiriting.',
+      promoInvalid: 'Promokod topilmadi yoki faol emas.',
       fastCheckout: 'Tezkor rasmiylashtirish',
       courierTitle: 'Yandex Delivery',
       courierSub: 'Yandex tarifi bo‘yicha',
@@ -960,20 +1038,37 @@ export const TRANSLATIONS: Record<Language, TranslationBundle> = {
       phoneLabel: 'Telefon raqam (+998)',
       addressLabel: 'Yandex yetkazib berish manzili',
       addressPlaceholder: 'Tuman, ko‘cha, mo‘ljal / xonadon',
-      paymentMethodLabel: 'To‘lov usuli (Payme / Click / Uzum)',
+      paymentMethodLabel: 'To‘lov usuli',
       subtotal: 'Mahsulotlar',
       promoRow: (code) => `Chegirma (${code})`,
       deliveryRow: 'Yetkazib berish',
       deliveryYandexRate: 'Yandex tarifi bo‘yicha',
       free: 'Bepul',
-      payWith: (total, provider) => `Tasdiqlash va to‘lash ${total} · ${provider}`,
+      payWith: (total) => `Buyurtmani tasdiqlash · ${total}`,
       openPaymentApp: (provider) => `${provider} orqali to‘lash`,
       checkPaymentStatus: 'To‘lov holatini tekshirish',
       checkingStatus: 'Tekshirilmoqda...',
       paymentStatusPaid: 'To‘langan',
       paymentStatusPending: 'To‘lov kutilmoqda',
-      paymentPendingHint: (provider) =>
-        `Buyurtma ${provider} orqali to‘lash uchun saqlandi. Operator tasdiqlash uchun siz bilan bog‘lanadi.`,
+      paymentPendingHint: () =>
+        'To‘lov cheki (rasm yoki PDF) ni Telegram botimizga yuboring — tekshiruvdan so‘ng holat avtomatik yangilanadi.',
+      qrPaymentTitle: 'Yagona QR-kod orqali to‘lov',
+      qrPaymentDesc:
+        'O‘zbekistondagi barcha bank va to‘lov ilovalarida ishlaydi. Buyurtmadan so‘ng QR-kod chiqadi, to‘lov chekini (rasm yoki PDF) Telegram botga yuborasiz.',
+      placeOrderQr: (total) => `Buyurtma berish · ${total}`,
+      qrScanTitle: 'Yagona QR-kod orqali to‘lang',
+      qrScanHint:
+        'Istalgan ilovada QR-kodni skanerlang yoki quyidagi kartaga o‘tkazing, so‘ng chek rasmini (yoki PDF) Telegram botga yuboring.',
+      qrCardLabel: 'QR biznes-karta raqami',
+      qrOrderIdLabel: 'Buyurtma ID (chek uchun)',
+      copyBtn: 'Nusxalash',
+      copiedBtn: 'Nusxalandi',
+      sendReceiptTgBtn: 'Telegramga chek yuborish',
+      downloadQrPdfBtn: 'QR PDF ni ochish',
+      awaitingReceiptStatus: 'QR to‘lov va Telegramga chek kutilmoqda',
+      receiptReviewStatus: (approved, required) =>
+        `Chek tekshirilmoqda (${approved}/${required} admin)`,
+      paymentStatusCancelled: 'Buyurtma bekor qilingan',
       paymentSubtitles: {
         Click: 'Uzcard / Humo',
         Payme: 'Paycom kassa',
@@ -1089,6 +1184,23 @@ export const TRANSLATIONS: Record<Language, TranslationBundle> = {
       offlineCustomerDefault: (note) =>
         note ? `Oflayn sotuv (${note})` : 'Oflayn sotuv (Do‘kon)',
       offlineStoreBadge: 'Oflayn (do‘konda)',
+      qrPaymentLabel: 'Yagona QR',
+      receiptBadgeChecking: (approved, required) => `Chek: ${approved}/${required} admin`,
+      receiptBadgeWaiting: 'Chek kutilmoqda',
+      editBtn: 'Tahrirlash',
+      editModalTitle: 'Mahsulotni tahrirlash',
+      editModalSubtitle: 'Nomi, narxi, kategoriyasi, kiyim o‘lchamlari va sonini o‘zgartiring.',
+      editTitleLabel: 'Mahsulot nomi',
+      editCategoryLabel: 'Kategoriya',
+      editPriceLabel: 'Narxi (so‘m)',
+      editSizesLabel: 'Kiyim o‘lchamlari va qoldiq (dona)',
+      editSizeNamePlaceholder: 'O‘lcham (mas. 8-9y, S, 128)',
+      addSizeBtn: 'O‘lcham qo‘shish',
+      saveProductBtn: 'O‘zgarishlarni saqlash',
+      savingProductBtn: 'Saqlanmoqda...',
+      titleRequiredError: 'Mahsulot nomini kiriting.',
+      sizeRequiredError: 'Kamida bitta o‘lcham nomini kiriting.',
+      sizeDuplicateError: 'O‘lcham nomlari takrorlanmasligi kerak.',
     },
     footer: {
       tagline: 'O‘zbekiston bo‘ylab 8–16 yoshli qizlar uchun zamonaviy va qulay kundalik kiyimlar.',
@@ -1120,6 +1232,7 @@ export const TRANSLATIONS: Record<Language, TranslationBundle> = {
         `O‘chirildi: ${productsCount} ta mahsulot, ${imagesCount} ta R2 rasm`,
       offlineSaleRecorded: (title, size, totalFormatted) =>
         `Sotuv qo‘shildi: «${title}» (${size}) · +${totalFormatted}`,
+      productUpdated: (title) => `Mahsulot yangilandi: «${title}»`,
     },
     location: {
       openOnMap: 'Xaritada ochish',
@@ -1181,13 +1294,18 @@ export const TRANSLATIONS: Record<Language, TranslationBundle> = {
       orderCancelledToast: (id) => `Buyurtma #${id} bekor qilindi`,
       statusLabels: {
         pending: 'To‘lov kutilmoqda',
-        processing: 'Jarayonda',
+        processing: 'Chek tekshirilmoqda',
         paid: 'To‘langan',
         shipped: 'Jo‘natilgan',
         cancelled: 'Bekor qilingan',
         refunded: 'Qaytarilgan',
       },
-      trackHint: 'Payme, Click yoki Uzum orqali to‘lovdan so‘ng holat avtomatik yangilanadi.',
+      trackHint: 'Yagona QR-kod orqali yuborilgan to‘lov cheki adminlar tomonidan tasdiqlangach holat avtomatik yangilanadi.',
+      sendReceiptTgBtn: 'Telegramga chek yuborish',
+      receiptUnderReview: (approved, required) =>
+        `Chek tekshiruvda (${approved}/${required} admin)`,
+      showQrCardBtn: 'QR-kodni ko‘rsatish',
+      hideQrCardBtn: 'QR-kodni yopish',
     },
     assistant: {
       title: 'AI maslahatchi va yordam',
@@ -1200,7 +1318,7 @@ export const TRANSLATIONS: Record<Language, TranslationBundle> = {
       sendBtn: 'Yuborish',
       thinking: 'AI javob yozmoqda...',
       welcomeMessage:
-        'Assalomu alaykum! Men Marvarid Girls yordamchisiman. O‘lchamlar, narxlar, Yandex yetkazib berish, olib ketish yoki Payme/Click/Uzum to‘lovlari haqida so‘rashingiz mumkin.',
+        'Assalomu alaykum! Men Marvarid Girls yordamchisiman. O‘lchamlar, narxlar, Yandex yetkazib berish, olib ketish yoki Yagona QR-kod orqali to‘lov haqida so‘rashingiz mumkin.',
       productContextLabel: (title) => `Mahsulot: ${title}`,
       clearContext: 'Tozalash',
       quickQuestionsProduct: [
@@ -1210,7 +1328,7 @@ export const TRANSLATIONS: Record<Language, TranslationBundle> = {
       ],
       quickQuestionsTroubleshoot: [
         'To‘lanmagan buyurtmani qanday bekor qilaman?',
-        'Payme / Click to‘lovi o‘tmasa nima qilish kerak?',
+        'Yagona QR-kod orqali qanday to‘lanadi va chek yuboriladi?',
         'Olib ketish manzili qayerda joylashgan?',
       ],
       openTelegramBot: 'Telegram botda yozish',
@@ -1339,9 +1457,9 @@ export const TRANSLATIONS: Record<Language, TranslationBundle> = {
       swapTitle: '14-day easy size swap',
       swapDesc:
         'Growing fast? Swap any unworn outfit with tags for the next age size up or down within 14 days.',
-      payTitle: 'Pay with Payme, Click, or Uzum',
+      payTitle: 'Unified QR Code Payments',
       payDesc:
-        'Fast, familiar Uzbekistan checkout with instant receipt confirmation and breathable cotton-first fabrics.',
+        'Instant payment via Unified QR Code from any banking or payment app in Uzbekistan, with receipt verification in Telegram.',
     },
     pdp: {
       backToCatalog: 'Back to Catalog',
@@ -1388,8 +1506,8 @@ export const TRANSLATIONS: Record<Language, TranslationBundle> = {
     cart: {
       title: 'Shopping Bag',
       confirmedTitle: (id) => `Order #${id} Confirmed`,
-      confirmedDesc: (provider) =>
-        `Payment request via ${provider} is ready. Our Tashkent team is preparing your items.`,
+      confirmedDesc: () =>
+        'Pay via the Unified QR Code in any banking app, then send your receipt photo or PDF in Telegram.',
       customer: 'Customer',
       phone: 'Phone',
       delivery: 'Delivery',
@@ -1400,12 +1518,12 @@ export const TRANSLATIONS: Record<Language, TranslationBundle> = {
         'Pick an age size on any outfit to add it to your bag and check out in seconds.',
       browseOutfits: 'Browse Outfits',
       sizeLabel: (size) => `Size: ${size}`,
-      promoLabel: 'Promo Code (try SCHOOL15 or MARVARID50)',
+      promoLabel: 'Promo Code',
       promoPlaceholder: 'Enter code',
       apply: 'Apply',
       appliedPromo: (code, discount) => `Applied ${code} (−${discount})`,
       remove: 'Remove',
-      promoInvalid: 'Code not found or paused. Try SCHOOL15 or MARVARID50.',
+      promoInvalid: 'Promo code not found or inactive.',
       fastCheckout: 'Fast Checkout',
       courierTitle: 'Yandex Delivery',
       courierSub: 'Yandex Go rate',
@@ -1418,20 +1536,37 @@ export const TRANSLATIONS: Record<Language, TranslationBundle> = {
       phoneLabel: 'Phone Number (+998)',
       addressLabel: 'Yandex Delivery Address',
       addressPlaceholder: 'District, street, landmark / apt',
-      paymentMethodLabel: 'Payment Method (Payme / Click / Uzum)',
+      paymentMethodLabel: 'Payment Method',
       subtotal: 'Subtotal',
       promoRow: (code) => `Promo (${code})`,
       deliveryRow: 'Delivery',
       deliveryYandexRate: 'Yandex rate',
       free: 'Free',
-      payWith: (total, provider) => `Place Order & Pay ${total} · ${provider}`,
+      payWith: (total) => `Place Order · ${total}`,
       openPaymentApp: (provider) => `Pay now with ${provider}`,
       checkPaymentStatus: 'Refresh payment status',
       checkingStatus: 'Checking...',
       paymentStatusPaid: 'Paid',
       paymentStatusPending: 'Awaiting payment',
-      paymentPendingHint: (provider) =>
-        `Order saved for ${provider} payment. Our manager will confirm and dispatch your order shortly.`,
+      paymentPendingHint: () =>
+        'Send your payment receipt screenshot or PDF in Telegram so admins can verify it.',
+      qrPaymentTitle: 'Unified QR Code Payment',
+      qrPaymentDesc:
+        'Works with any banking or payment app in Uzbekistan. After placing the order, scan the Unified QR code and send your receipt photo or PDF to our Telegram bot.',
+      placeOrderQr: (total) => `Place Order · ${total}`,
+      qrScanTitle: 'Pay via Unified QR Code',
+      qrScanHint:
+        'Scan the QR in any banking/payment app or transfer to the card below, then send your receipt photo or PDF in Telegram.',
+      qrCardLabel: 'QR Business Card',
+      qrOrderIdLabel: 'Order ID',
+      copyBtn: 'Copy',
+      copiedBtn: 'Copied',
+      sendReceiptTgBtn: 'Send receipt in Telegram',
+      downloadQrPdfBtn: 'Open QR PDF',
+      awaitingReceiptStatus: 'Awaiting QR payment & Telegram receipt',
+      receiptReviewStatus: (approved, required) =>
+        `Receipt under review (${approved}/${required} admins)`,
+      paymentStatusCancelled: 'Order Cancelled',
       paymentSubtitles: {
         Click: 'Uzcard / Humo',
         Payme: 'Paycom checkout',
@@ -1547,6 +1682,23 @@ export const TRANSLATIONS: Record<Language, TranslationBundle> = {
       offlineCustomerDefault: (note) =>
         note ? `Offline sale (${note})` : 'Offline Store Sale',
       offlineStoreBadge: 'Offline (In-store)',
+      qrPaymentLabel: 'Unified QR',
+      receiptBadgeChecking: (approved, required) => `Receipt: ${approved}/${required} admin`,
+      receiptBadgeWaiting: 'Awaiting receipt',
+      editBtn: 'Edit',
+      editModalTitle: 'Edit Product',
+      editModalSubtitle: 'Update product name, price, category, size labels, and stock.',
+      editTitleLabel: 'Product Name',
+      editCategoryLabel: 'Category',
+      editPriceLabel: 'Price (UZS)',
+      editSizesLabel: 'Clothing Sizes & Stock (pcs)',
+      editSizeNamePlaceholder: 'Size (e.g. 8-9y, S, 128)',
+      addSizeBtn: 'Add size',
+      saveProductBtn: 'Save Changes',
+      savingProductBtn: 'Saving...',
+      titleRequiredError: 'Please enter a product name.',
+      sizeRequiredError: 'Add at least one size label.',
+      sizeDuplicateError: 'Size labels must be unique.',
     },
     footer: {
       tagline: 'Trendy, comfortable everyday outfits for girls aged 8 to 16 across Uzbekistan.',
@@ -1578,6 +1730,7 @@ export const TRANSLATIONS: Record<Language, TranslationBundle> = {
         `Deleted ${productsCount} product(s) & freed ${imagesCount} R2 photo(s)`,
       offlineSaleRecorded: (title, size, totalFormatted) =>
         `Offline sale recorded: ${title} (${size}) · +${totalFormatted}`,
+      productUpdated: (title) => `Product updated: ${title}`,
     },
     location: {
       openOnMap: 'Open on map',
@@ -1639,13 +1792,18 @@ export const TRANSLATIONS: Record<Language, TranslationBundle> = {
       orderCancelledToast: (id) => `Order #${id} cancelled and stock restored`,
       statusLabels: {
         pending: 'Awaiting Payment',
-        processing: 'Processing',
+        processing: 'Verifying Receipt',
         paid: 'Paid',
         shipped: 'Shipped',
         cancelled: 'Cancelled',
         refunded: 'Refunded',
       },
-      trackHint: 'Status updates automatically once Payme, Click, or Uzum payment settles.',
+      trackHint: 'Status updates automatically once all store admins verify your Unified QR receipt.',
+      sendReceiptTgBtn: 'Send receipt in Telegram',
+      receiptUnderReview: (approved, required) =>
+        `Receipt verification (${approved}/${required} admins)`,
+      showQrCardBtn: 'Show Unified QR',
+      hideQrCardBtn: 'Hide QR',
     },
     assistant: {
       title: 'AI Product & Support Assistant',
@@ -1658,7 +1816,7 @@ export const TRANSLATIONS: Record<Language, TranslationBundle> = {
       sendBtn: 'Send',
       thinking: 'Thinking...',
       welcomeMessage:
-        'Hello! I am the Marvarid Girls assistant. Ask me about age sizing, fabric & care, live stock, Yandex delivery, pickup location, or Payme/Click/Uzum payment help.',
+        'Hello! I am the Marvarid Girls assistant. Ask me about age sizing, fabric & care, live stock, Yandex delivery, pickup location, or Unified QR Code payments.',
       productContextLabel: (title) => `Product: ${title}`,
       clearContext: 'Clear product',
       quickQuestionsProduct: [
@@ -1668,7 +1826,7 @@ export const TRANSLATIONS: Record<Language, TranslationBundle> = {
       ],
       quickQuestionsTroubleshoot: [
         'How do I cancel an unpaid order?',
-        'My Payme / Click payment is still pending — what should I do?',
+        'How do I pay by Unified QR Code and send my receipt?',
         'Where is the store pickup point and how does Yandex Delivery work?',
       ],
       openTelegramBot: 'Chat in Telegram Bot',
@@ -1744,5 +1902,11 @@ export function getLocalizedProductText(
   lang: Language,
   fallback: ProductTranslation,
 ): ProductTranslation {
-  return TRANSLATIONS[lang].products[productId] ?? fallback;
+  const translated = TRANSLATIONS[lang].products[productId];
+  if (!translated) return fallback;
+  const defaultEnTitle = TRANSLATIONS.en.products[productId]?.title;
+  if (defaultEnTitle && fallback.title && fallback.title !== defaultEnTitle) {
+    return { ...translated, title: fallback.title };
+  }
+  return translated;
 }

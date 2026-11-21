@@ -50,8 +50,25 @@
  *      id                      uuid primary key default gen_random_uuid(),
  *      total_uzs               bigint      not null,
  *      status                  text        not null default 'pending'
- *                              check (status in ('pending','processing','paid','cancelled','refunded')),
+ *                              check (status in ('pending','processing','paid','shipped','cancelled','refunded')),
  *      payment_provider        text,
+ *      customer_name           text,
+ *      phone                   text,
+ *      delivery_method         text,
+ *      address                 text,
+ *      promo_code              text,
+ *      discount_uzs            bigint      not null default 0,
+ *      items                   jsonb       not null default '[]'::jsonb,
+ *      user_uid                text,
+ *      user_email              text,
+ *      receipt_file_id         text,       -- Telegram file_id ONLY (never downloaded/saved to disk or R2)
+ *      receipt_file_type       text,       -- 'photo' | 'document'
+ *      receipt_caption         text,
+ *      customer_tg_chat_id     bigint,
+ *      customer_tg_user_id     bigint,
+ *      customer_tg_lang        text,
+ *      admin_verifications     jsonb       not null default '{}'::jsonb,
+ *      rejection_reason        text,
  *      payment_transaction_id  text,
  *      payment_create_time     bigint,   -- ms epoch
  *      payment_perform_time    bigint,
@@ -65,7 +82,7 @@
  *    curl "https://api.telegram.org/bot$TELEGRAM_BOT_TOKEN/setWebhook" \
  *      -d "url=https://YOUR_DOMAIN/api/telegram-webhook" \
  *      -d "secret_token=$TELEGRAM_WEBHOOK_SECRET" \
- *      -d 'allowed_updates=["message"]'
+ *      -d 'allowed_updates=["message","callback_query"]'
  *
  *  Caption format the admin sends with a photo (or the first photo of an album):
  *    Title | PriceUZS | 8-9y:qty, 10-11y:qty | Category
@@ -139,6 +156,8 @@ interface AppConfig {
   adminApiKey: string | undefined;
   geminiApiKey: string | undefined;
   miniAppUrl: string | undefined;
+  telegramBotUsername: string | undefined;
+  unifiedQrCardNumber: string;
   firebaseProjectId: string;
   adminEmails: string[];
 }
@@ -153,10 +172,14 @@ if (!configuredAdminEmails.includes(DEFAULT_ADMIN_EMAIL)) {
 }
 
 const rawAdminTelegramId = requireEnv('ADMIN_TELEGRAM_ID');
-const configuredAdminTelegramIds = rawAdminTelegramId
-  .split(',')
-  .map((id) => id.trim())
-  .filter(Boolean);
+const configuredAdminTelegramIds = [
+  ...new Set(
+    rawAdminTelegramId
+      .split(',')
+      .map((id) => id.trim())
+      .filter(Boolean),
+  ),
+];
 
 const config: AppConfig = {
   port: Number(process.env.PORT ?? 3000),
@@ -183,10 +206,16 @@ const config: AppConfig = {
   adminApiKey: optionalEnv('ADMIN_API_KEY'),
   geminiApiKey: optionalEnv('GEMINI_API_KEY'),
   miniAppUrl: optionalEnv('MINI_APP_URL')?.replace(/\/+$/, ''),
+  telegramBotUsername:
+    optionalEnv('TELEGRAM_BOT_USERNAME')?.replace(/^@/, '') ?? 'marvarid_gurlsbot',
+  unifiedQrCardNumber:
+    optionalEnv('UNIFIED_QR_CARD_NUMBER') ?? '8888 0124 6579 5503',
   firebaseProjectId:
     optionalEnv('FIREBASE_PROJECT_ID') ?? 'seraphic-return-sq7xb',
   adminEmails: configuredAdminEmails,
 };
+
+let resolvedBotUsername: string | undefined = config.telegramBotUsername;
 
 if (!config.r2PublicUrl) {
   console.warn(
@@ -269,10 +298,19 @@ interface TgPhotoSize {
   height: number;
   file_size?: number;
 }
+interface TgDocument {
+  file_id: string;
+  file_unique_id: string;
+  file_name?: string;
+  mime_type?: string;
+  file_size?: number;
+}
 interface TgUser {
   id: number;
   is_bot: boolean;
   first_name?: string;
+  last_name?: string;
+  username?: string;
   language_code?: string;
 }
 interface TgChat {
@@ -287,6 +325,7 @@ interface TgMessage {
   text?: string;
   caption?: string;
   photo?: TgPhotoSize[];
+  document?: TgDocument;
   media_group_id?: string;
 }
 interface TgCallbackQuery {
@@ -395,22 +434,106 @@ async function tgCall<T>(
   return data.result;
 }
 
-/** Sends an HTML message with optional Telegram reply keyboard. Never throws. */
-async function sendTelegramMessage(
-  chatId: number,
+/** Sends an HTML message and returns the created TgMessage (or null on failure). Never throws. */
+async function sendTelegramMessageWithResult(
+  chatId: number | string,
   html: string,
   replyMarkup?: Record<string, unknown>,
-): Promise<void> {
+): Promise<{ ok: boolean; messageId: number | null; error?: string }> {
   try {
-    await tgCall('sendMessage', {
+    const sent = await tgCall<TgMessage>('sendMessage', {
       chat_id: chatId,
       text: html,
       parse_mode: 'HTML',
       disable_web_page_preview: true,
       ...(replyMarkup ? { reply_markup: replyMarkup } : {}),
     });
+    return { ok: true, messageId: sent.message_id };
   } catch (err) {
-    console.error('[telegram] sendMessage failed:', err);
+    const msg = err instanceof Error ? err.message : String(err);
+    console.error(`[telegram] sendMessage to ${String(chatId)} failed:`, msg);
+    return { ok: false, messageId: null, error: msg };
+  }
+}
+
+/** Sends an HTML message with optional Telegram reply keyboard. Never throws. */
+async function sendTelegramMessage(
+  chatId: number | string,
+  html: string,
+  replyMarkup?: Record<string, unknown>,
+): Promise<void> {
+  await sendTelegramMessageWithResult(chatId, html, replyMarkup);
+}
+
+/**
+ * Forwards/sends a customer receipt strictly using Telegram `file_id`
+ * (NEVER downloads to server disk, S3/R2, or database binary).
+ */
+async function sendReceiptMediaByFileId(
+  chatId: number | string,
+  fileId: string,
+  fileType: 'photo' | 'document',
+  captionHtml: string,
+  replyMarkup?: Record<string, unknown>,
+): Promise<{ ok: boolean; messageId: number | null; error?: string }> {
+  try {
+    const safeCaption =
+      captionHtml.length > 1000 ? `${captionHtml.slice(0, 990)}…` : captionHtml;
+    const method = fileType === 'document' ? 'sendDocument' : 'sendPhoto';
+    const mediaKey = fileType === 'document' ? 'document' : 'photo';
+    const sent = await tgCall<TgMessage>(method, {
+      chat_id: chatId,
+      [mediaKey]: fileId,
+      caption: safeCaption,
+      parse_mode: 'HTML',
+      ...(replyMarkup ? { reply_markup: replyMarkup } : {}),
+    });
+    return { ok: true, messageId: sent.message_id };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    console.error(`[telegram] ${fileType} forward by file_id to ${String(chatId)} failed:`, msg);
+    return { ok: false, messageId: null, error: msg };
+  }
+}
+
+/** Updates an existing admin receipt media caption + inline keyboard cleanly. */
+async function editTelegramMediaCaptionAndMarkup(
+  chatId: number | string,
+  messageId: number,
+  captionHtml: string,
+  replyMarkup?: Record<string, unknown>,
+): Promise<void> {
+  try {
+    const safeCaption =
+      captionHtml.length > 1000 ? `${captionHtml.slice(0, 990)}…` : captionHtml;
+    await tgCall('editMessageCaption', {
+      chat_id: chatId,
+      message_id: messageId,
+      caption: safeCaption,
+      parse_mode: 'HTML',
+      reply_markup: replyMarkup ?? { inline_keyboard: [] },
+    });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (!msg.includes('message is not modified')) {
+      console.warn(`[telegram] editMessageCaption failed for ${String(chatId)}:${messageId}:`, msg);
+    }
+  }
+}
+
+/** Removes inline buttons from an existing message safely. */
+async function clearTelegramInlineKeyboard(
+  chatId: number | string,
+  messageId: number,
+): Promise<void> {
+  try {
+    await tgCall('editMessageReplyMarkup', {
+      chat_id: chatId,
+      message_id: messageId,
+      reply_markup: { inline_keyboard: [] },
+    });
+  } catch {
+    // ignore if already cleared or deleted
   }
 }
 
@@ -439,11 +562,12 @@ async function sendTelegramPhoto(
 async function answerCallbackQuery(
   callbackQueryId: string,
   text?: string,
+  showAlert = false,
 ): Promise<void> {
   try {
     await tgCall('answerCallbackQuery', {
       callback_query_id: callbackQueryId,
-      ...(text ? { text } : {}),
+      ...(text ? { text: text.slice(0, 195), show_alert: showAlert } : {}),
     });
   } catch (err) {
     console.warn('[telegram] answerCallbackQuery failed:', err);
@@ -1242,9 +1366,9 @@ const STORE_MAPS_URL =
 
 const STORE_KNOWLEDGE_PROMPT = `Store: Marvarid Girls (Tashkent, girls 8–16y).
 Sizes: 8-9y (128-134cm), 10-11y (140-146cm), 12-13y (152-158cm), 14-16y (164-170cm).
-Pay: Payme, Click, Uzum. Pickup: Shaykhantahur near Oncology Hospital. Delivery: Yandex Tashkent.
+Pay: Unified QR Code (any banking/payment app in Uzbekistan, card ${config.unifiedQrCardNumber}; send receipt photo/PDF here in Telegram bot). Pickup: Shaykhantahur near Oncology Hospital. Delivery: Yandex Tashkent.
 Contacts: ${STORE_PHONES_DISPLAY} | TG: ${STORE_TELEGRAM_CHANNEL} | IG: @marvarid_girls
-Promos: SCHOOL15 (15%), MARVARID50 (50k off 200k+). 14-day exchange.`;
+Exchange: 14-day size exchange.`;
 
 interface CompactCatalogItem {
   id: string;
@@ -1375,13 +1499,13 @@ function matchDeterministicFaq(params: {
     };
   }
 
-  // 5. Payment methods
-  if (/(?:payme|click|uzum|оплат|карт|налич|to'lov|tolov|karta|payment|pay\b|card)/i.test(q)) {
+  // 5. Payment methods (Unified QR code)
+  if (/(?:payme|click|uzum|qr|оплат|карт|чек|to'lov|tolov|karta|chek|payment|pay\b|card|receipt)/i.test(q)) {
     return {
       answer: pick(
-        '💳 To‘lov turlari: Payme, Click va Uzum.\nMini App yoki saytda buyurtma bergandan so‘ng darhol onlayn to‘lashingiz mumkin. To‘lanmagan buyurtmani «Profil» bo‘limida to‘lash yoki bekor qilish mumkin.',
-        '💳 Способы оплаты: Payme, Click и Uzum.\nОплата проходит онлайн сразу после оформления заказа в Mini App или на сайте. Неоплаченный заказ можно оплатить или отменить в разделе «Профиль».',
-        '💳 Payments: Payme, Click, and Uzum.\nYou can pay online right after placing your order in the Mini App or website, and manage or cancel unpaid orders in your Profile.',
+        `💳 To‘lov barcha bank va to‘lov ilovalari uchun Yagona QR-kod orqali amalga oshiriladi (biznes karta: ${config.unifiedQrCardNumber}). Sayt yoki Mini Appda buyurtma bergandan so‘ng QR-kod orqali to‘lab, chek rasmi yoki PDF-faylni shu botga yuboring.`,
+        `💳 Оплата работает по Единому QR-коду через любое банковское или платёжное приложение Узбекистана (бизнес-карта: ${config.unifiedQrCardNumber}). После оформления заказа отсканируйте QR-код на сайте и отправьте фото или PDF чека в этот Telegram-бот.`,
+        `💳 Payment works via our Unified QR Code using any banking or payment app in Uzbekistan (business card: ${config.unifiedQrCardNumber}). After checkout, scan the QR code on the website and send your photo or PDF receipt to this Telegram bot.`,
       ),
       matchedProductId: null,
     };
@@ -1640,8 +1764,9 @@ const BOT_TEXT = {
     welcome:
       'Assalomu alaykum! 🌸 <b>Добро пожаловать в Marvarid Girls!</b>\n\n' +
       'Здесь вы можете удобно выбирать и заказывать модную одежду для девочек 8–16 лет.\n\n' +
-      '• <b>Mini App</b> — полный магазин с ценами, размерами и оплатой (Payme / Click / Uzum)\n' +
+      '• <b>Mini App</b> — полный магазин с ценами, размерами и оплатой по Единому QR-коду\n' +
       '• <b>Каталог</b> — быстрый просмотр моделей прямо в боте\n' +
+      '• <b>Чек об оплате</b> — отправьте фото или PDF-чек сюда после оплаты по QR-коду\n' +
       '• <b>AI Консультант</b> — ответит на вопросы о размерах, ценах и доставке',
     quickMenuTitle: '👇 <b>Выберите раздел или язык:</b>',
     langSaved: '✅ Язык переключён на <b>Русский</b>.',
@@ -1661,13 +1786,13 @@ const BOT_TEXT = {
     aiLangReady:
       '✅ Язык AI выбран: <b>Русский</b>. Напишите ваш вопрос в чат!',
     photoIgnoredCustomer:
-      '🛍 Чтобы сэкономить время, AI-консультант отвечает на текстовые вопросы. Напишите название модели или откройте каталог и Mini App по кнопкам ниже.',
+      '🧾 Не удалось определить заказ для этого чека.\n\nЧтобы отправить чек об оплате по Единому QR-коду:\n• Нажмите кнопку <b>«Отправить чек в Telegram»</b> на экране вашего заказа на сайте, либо\n• Отправьте фото/PDF чека снова, указав <b>ID заказа</b> в подписи к файлу.',
     locationText:
       '📍 <b>Магазин Marvarid Girls (Ташкент)</b>\n\n' +
       '• <b>Самовывоз:</b> Шайхантахурский район, рядом с Онкологической больницей\n' +
       '• <b>График:</b> Ежедневно 10:00 – 20:00\n' +
       '• <b>Доставка:</b> Яндекс Доставка по Ташкенту\n' +
-      '• <b>Оплата:</b> Payme, Click, Uzum\n\n' +
+      '• <b>Оплата:</b> Единый QR-код (любое банковское/платёжное приложение)\n\n' +
       `📞 <b>Телефоны:</b> ${STORE_PHONES_DISPLAY}\n` +
       `📣 <b>Telegram:</b> ${STORE_TELEGRAM_CHANNEL}\n` +
       '📸 <b>Instagram:</b> @marvarid_girls',
@@ -1689,8 +1814,9 @@ const BOT_TEXT = {
     welcome:
       '<b>Assalomu alaykum! 🌸 Marvarid Girls do‘koniga xush kelibsiz!</b>\n\n' +
       'Bu yerda 8–16 yoshli qizlar uchun zamonaviy va chiroyli liboslarni o‘zbek tilida qulay ko‘rib xarid qilishingiz mumkin.\n\n' +
-      '• <b>Mini App</b> — barcha liboslar, narxlar, o‘lchamlar va to‘lov (Payme / Click / Uzum)\n' +
+      '• <b>Mini App</b> — barcha liboslar, narxlar, o‘lchamlar va Yagona QR-kod orqali to‘lov\n' +
       '• <b>Katalog</b> — botning o‘zida modellarni ko‘rish\n' +
+      '• <b>To‘lov cheki</b> — QR-kod orqali to‘lagandan so‘ng chek rasmi yoki PDF-faylni shu yerga yuboring\n' +
       '• <b>AI Maslahatchi</b> — narx, o‘lcham va yetkazib berish bo‘yicha savol berish',
     quickMenuTitle: '👇 <b>Bo‘lim yoki tilni tanlang:</b>',
     langSaved: '✅ Til <b>O‘zbekcha</b>ga o‘zgartirildi.',
@@ -1710,13 +1836,13 @@ const BOT_TEXT = {
     aiLangReady:
       '✅ AI tili tanlandi: <b>O‘zbekcha</b>. Savolingizni yozing!',
     photoIgnoredCustomer:
-      '🛍 AI maslahatchi matnli savollarga javob beradi. Iltimos, savolingizni yozing yoki quyidagi katalog va Mini App tugmalaridan foydalaning.',
+      '🧾 Ushbu chek qaysi buyurtmaga tegishli ekanini aniqlab bo‘lmadi.\n\nTo‘lov chekini yuborish uchun:\n• Saytdagi buyurtma oynasida <b>«Telegramga chek yuborish»</b> tugmasini bosing, yoki\n• Chek rasmi/PDF izohiga <b>buyurtma ID raqamini</b> yozib qayta yuboring.',
     locationText:
       '📍 <b>Marvarid Girls do‘koni (Toshkent)</b>\n\n' +
       '• <b>Olib ketish:</b> Shayxontohur tumani, Onkologiya shifoxonasi yonida\n' +
       '• <b>Ish vaqti:</b> Har kuni 10:00 – 20:00\n' +
       '• <b>Yetkazib berish:</b> Toshkent bo‘ylab Yandex Delivery\n' +
-      '• <b>To‘lov:</b> Payme, Click, Uzum\n\n' +
+      '• <b>To‘lov:</b> Yagona QR-kod (istalgan bank/to‘lov ilovasi)\n\n' +
       `📞 <b>Telefonlar:</b> ${STORE_PHONES_DISPLAY}\n` +
       `📣 <b>Telegram:</b> ${STORE_TELEGRAM_CHANNEL}\n` +
       '📸 <b>Instagram:</b> @marvarid_girls',
@@ -1738,8 +1864,9 @@ const BOT_TEXT = {
     welcome:
       'Assalomu alaykum! 🌸 <b>Welcome to Marvarid Girls!</b>\n\n' +
       'Shop stylish apparel for girls ages 8–16 in Tashkent.\n\n' +
-      '• <b>Mini App</b> — full storefront with photos, size guide & checkout (Payme / Click / Uzum)\n' +
+      '• <b>Mini App</b> — full storefront with photos, size guide & Unified QR Code checkout\n' +
       '• <b>Catalog</b> — browse categories & prices right inside this chat\n' +
+      '• <b>Payment Receipt</b> — send your photo or PDF receipt here after paying via QR\n' +
       '• <b>AI Agent</b> — ask about sizing, prices, or delivery anytime',
     quickMenuTitle: '👇 <b>Choose an option or language:</b>',
     langSaved: '✅ Language switched to <b>English</b>.',
@@ -1759,13 +1886,13 @@ const BOT_TEXT = {
     aiLangReady:
       '✅ AI language set to <b>English</b>. Type your question below!',
     photoIgnoredCustomer:
-      '🛍 Our AI assistant answers text questions to keep replies fast. Please type your question or browse the Catalog and Mini App buttons below.',
+      '🧾 Could not match this receipt to a pending order.\n\nTo submit your Unified QR payment receipt:\n• Tap <b>"Send receipt in Telegram"</b> on your order screen on the website, or\n• Send the photo/PDF receipt again with your <b>Order ID</b> in the caption.',
     locationText:
       '📍 <b>Marvarid Girls Store (Tashkent)</b>\n\n' +
       '• <b>Pickup:</b> Shaykhantahur district, near Oncology Hospital\n' +
       '• <b>Hours:</b> Daily 10:00 – 20:00\n' +
       '• <b>Delivery:</b> Yandex Delivery across Tashkent\n' +
-      '• <b>Payments:</b> Payme, Click, Uzum\n\n' +
+      '• <b>Payments:</b> Unified QR Code (any banking/payment app)\n\n' +
       `📞 <b>Phones:</b> ${STORE_PHONES_DISPLAY}\n` +
       `📣 <b>Telegram:</b> ${STORE_TELEGRAM_CHANNEL}\n` +
       '📸 <b>Instagram:</b> @marvarid_girls',
@@ -2101,7 +2228,281 @@ async function handleTelegramCustomerCallback(query: TgCallbackQuery): Promise<v
   }
   if (data.startsWith('ai_prod:')) {
     await sendCustomerAiPrompt(chatId, userId, lang, data.slice('ai_prod:'.length));
+    return;
   }
+
+  if (data.startsWith('rcpt_bind:')) {
+    const orderId = data.slice('rcpt_bind:'.length).trim();
+    const pendingMedia = pendingReceiptMediaByUser.get(userId);
+    if (!pendingMedia || Date.now() > pendingMedia.expiresAt) {
+      pendingReceiptMediaByUser.delete(userId);
+      await sendTelegramMessage(
+        chatId,
+        lang === 'uz'
+          ? '⏱ Chek muddati tugagan. Iltimos, chek rasmini yoki PDF-faylni qaytadan yuboring.'
+          : lang === 'en'
+          ? '⏱ Receipt selection expired. Please send your receipt photo or PDF again.'
+          : '⏱ Время выбора заказа истекло. Пожалуйста, отправьте фото или PDF чека ещё раз.',
+      );
+      return;
+    }
+    const targetOrder = await findOrderById(orderId);
+    const ownerUid = targetOrder?.user_uid ?? null;
+    if (
+      !targetOrder ||
+      (ownerUid && ownerUid !== `tg:${userId}` && targetOrder.customer_tg_user_id !== userId)
+    ) {
+      await sendTelegramMessage(chatId, BOT_TEXT[lang].photoIgnoredCustomer);
+      return;
+    }
+    pendingReceiptMediaByUser.delete(userId);
+    await clearTelegramInlineKeyboard(chatId, query.message?.message_id ?? 0);
+    await processReceiptForOrder({
+      orderId: targetOrder.id,
+      fileId: pendingMedia.fileId,
+      fileUniqueId: pendingMedia.fileUniqueId,
+      fileType: pendingMedia.fileType,
+      caption: pendingMedia.caption,
+      chatId,
+      from: query.from,
+      lang,
+    });
+  }
+}
+
+async function handleCustomerPayDeepLink(
+  chatId: number,
+  from: TgUser,
+  lang: BotLang,
+  orderId: string,
+): Promise<void> {
+  const userId = from.id;
+  const order = await findOrderById(orderId);
+  if (!order) {
+    await sendTelegramMessage(
+      chatId,
+      lang === 'uz'
+        ? `❌ Buyurtma (<code>${escapeHtml(orderId)}</code>) topilmadi.`
+        : lang === 'en'
+        ? `❌ Order (<code>${escapeHtml(orderId)}</code>) was not found.`
+        : `❌ Заказ <code>${escapeHtml(orderId)}</code> не найден.`,
+      buildCustomerReplyKeyboard(lang),
+    );
+    return;
+  }
+
+  if (order.status === 'paid' || order.status === 'shipped') {
+    await sendTelegramMessage(
+      chatId,
+      lang === 'uz'
+        ? `✅ <b>#${escapeHtml(shortOrderId(order.id))}</b> buyurtmasi allaqachon to‘langan!`
+        : lang === 'en'
+        ? `✅ Order <b>#${escapeHtml(shortOrderId(order.id))}</b> is already paid!`
+        : `✅ Заказ <b>#${escapeHtml(shortOrderId(order.id))}</b> уже оплачен!`,
+      buildCustomerReplyKeyboard(lang),
+    );
+    return;
+  }
+
+  if (order.status === 'cancelled' || order.status === 'refunded') {
+    await sendTelegramMessage(
+      chatId,
+      lang === 'uz'
+        ? `❌ <b>#${escapeHtml(shortOrderId(order.id))}</b> buyurtmasi bekor qilingan.`
+        : lang === 'en'
+        ? `❌ Order <b>#${escapeHtml(shortOrderId(order.id))}</b> has been cancelled.`
+        : `❌ Заказ <b>#${escapeHtml(shortOrderId(order.id))}</b> отменён.`,
+      buildCustomerReplyKeyboard(lang),
+    );
+    return;
+  }
+
+  // Bind customer Telegram chat to this order for payment verification updates
+  pendingReceiptOrderByUser.set(userId, {
+    orderId: order.id,
+    expiresAt: Date.now() + PENDING_RECEIPT_ORDER_TTL_MS,
+  });
+
+  await persistOrderMetaSilently(order.id, {
+    customer_tg_chat_id: chatId,
+    customer_tg_user_id: userId,
+    customer_tg_lang: lang,
+  });
+
+  // If the customer already sent a receipt photo/PDF moments before clicking the link, process it now
+  const bufferedMedia = pendingReceiptMediaByUser.get(userId);
+  if (bufferedMedia && Date.now() <= bufferedMedia.expiresAt) {
+    pendingReceiptMediaByUser.delete(userId);
+    await processReceiptForOrder({
+      orderId: order.id,
+      fileId: bufferedMedia.fileId,
+      fileUniqueId: bufferedMedia.fileUniqueId,
+      fileType: bufferedMedia.fileType,
+      caption: bufferedMedia.caption,
+      chatId,
+      from,
+      lang,
+    });
+    return;
+  }
+
+  await sendTelegramMessage(
+    chatId,
+    buildCustomerQrInstructionHtml(order, lang),
+    buildCustomerReplyKeyboard(lang),
+  );
+}
+
+async function handleCustomerReceiptSubmission(
+  message: TgMessage,
+  lang: BotLang,
+): Promise<void> {
+  if (!message.from) return;
+  const chatId = message.chat.id;
+  const userId = message.from.id;
+  const caption = (message.caption ?? '').trim();
+
+  let fileId = '';
+  let fileUniqueId = '';
+  let fileType: 'photo' | 'document' = 'photo';
+
+  if (message.photo && message.photo.length > 0) {
+    const best = largestPhoto(message.photo);
+    if (!best) return;
+    fileId = best.file_id;
+    fileUniqueId = best.file_unique_id;
+    fileType = 'photo';
+  } else if (message.document) {
+    const doc = message.document;
+    const mime = (doc.mime_type ?? '').toLowerCase();
+    const fname = (doc.file_name ?? '').toLowerCase();
+    const isPdfOrImage =
+      mime === 'application/pdf' ||
+      mime.startsWith('image/') ||
+      fname.endsWith('.pdf') ||
+      /\.(png|jpe?g|webp|heic)$/i.test(fname);
+
+    if (!isPdfOrImage) {
+      await sendTelegramMessage(
+        chatId,
+        lang === 'uz'
+          ? '📄 Iltimos, to‘lov chekini <b>rasm (skrinshot)</b> yoki <b>PDF fayl</b> ko‘rinishida yuboring.'
+          : lang === 'en'
+          ? '📄 Please send your payment receipt as an <b>image/screenshot</b> or a <b>PDF document</b>.'
+          : '📄 Пожалуйста, отправьте чек об оплате в виде <b>фото (скриншота)</b> или <b>PDF-документа</b>.',
+      );
+      return;
+    }
+
+    if (typeof doc.file_size === 'number' && doc.file_size > 20 * 1024 * 1024) {
+      await sendTelegramMessage(
+        chatId,
+        lang === 'uz'
+          ? '⚠️ Fayl hajmi 20 MB dan oshmasligi kerak.'
+          : lang === 'en'
+          ? '⚠️ Receipt file must be under 20 MB.'
+          : '⚠️ Файл чека слишком большой (максимум 20 МБ).',
+      );
+      return;
+    }
+
+    fileId = doc.file_id;
+    fileUniqueId = doc.file_unique_id;
+    fileType = 'document';
+  } else {
+    return;
+  }
+
+  // 1. Check for full UUID in receipt caption
+  const uuidMatch = caption.match(
+    /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/i,
+  );
+  let targetOrder: OrderRow | null = null;
+  if (uuidMatch) {
+    targetOrder = await findOrderById(uuidMatch[0]);
+  }
+
+  // 2. Check bound deep-link / recent order session for this Telegram user
+  if (!targetOrder) {
+    const bound = pendingReceiptOrderByUser.get(userId);
+    if (bound && Date.now() <= bound.expiresAt) {
+      const candidate = await findOrderById(bound.orderId);
+      if (candidate && (candidate.status === 'pending' || candidate.status === 'processing')) {
+        targetOrder = candidate;
+      } else {
+        pendingReceiptOrderByUser.delete(userId);
+      }
+    } else if (bound) {
+      pendingReceiptOrderByUser.delete(userId);
+    }
+  }
+
+  // 3. Look up open unpaid orders linked to this Telegram user (uid = tg:<userId> or customer_tg_user_id = userId)
+  if (!targetOrder) {
+    const openOrders = await findOpenOrdersForTelegramUser(userId);
+    const prefixMatch = caption.match(/#?([0-9a-f]{8})\b/i);
+    if (prefixMatch && openOrders.length > 0) {
+      const prefixLower = prefixMatch[1].toLowerCase();
+      const matched = openOrders.find((o) => o.id.toLowerCase().startsWith(prefixLower));
+      if (matched) targetOrder = matched;
+    }
+
+    if (!targetOrder && openOrders.length === 1) {
+      targetOrder = openOrders[0] ?? null;
+    } else if (!targetOrder && openOrders.length > 1) {
+      pendingReceiptMediaByUser.set(userId, {
+        fileId,
+        fileUniqueId,
+        fileType,
+        caption,
+        expiresAt: Date.now() + 15 * 60 * 1000,
+      });
+
+      const rows = openOrders.slice(0, 6).map((ord) => [
+        {
+          text: `#${shortOrderId(ord.id)} — ${formatUzsTg(Number(ord.total_uzs))}`,
+          callback_data: `rcpt_bind:${ord.id}`,
+        },
+      ]);
+      await sendTelegramMessage(
+        chatId,
+        lang === 'uz'
+          ? '🧾 Sizda bir nechta ochiq buyurtma bor. Qaysi buyurtma uchun chek yuborganingizni tanlang:'
+          : lang === 'en'
+          ? '🧾 You have multiple pending orders. Select which order this receipt is for:'
+          : '🧾 У вас несколько открытых заказов. Выберите, к какому заказу относится этот чек:',
+        { inline_keyboard: rows },
+      );
+      return;
+    }
+  }
+
+  if (!targetOrder) {
+    pendingReceiptMediaByUser.set(userId, {
+      fileId,
+      fileUniqueId,
+      fileType,
+      caption,
+      expiresAt: Date.now() + 15 * 60 * 1000,
+    });
+    await sendTelegramMessage(
+      chatId,
+      BOT_TEXT[lang].photoIgnoredCustomer,
+      buildMiniAppReplyMarkup(null, lang),
+    );
+    return;
+  }
+
+  await processReceiptForOrder({
+    orderId: targetOrder.id,
+    fileId,
+    fileUniqueId,
+    fileType,
+    caption,
+    chatId,
+    from: message.from,
+    lang,
+  });
 }
 
 async function handleTelegramCustomerMessage(message: TgMessage): Promise<void> {
@@ -2114,11 +2515,22 @@ async function handleTelegramCustomerMessage(message: TgMessage): Promise<void> 
 
   if (text.startsWith('/start') || text.startsWith('/help')) {
     const startArg = text.split(/\s+/)[1] ?? '';
+    if (startArg.startsWith('pay_')) {
+      const targetOrderId = startArg.slice('pay_'.length).trim();
+      await handleCustomerPayDeepLink(chatId, message.from, lang, targetOrderId);
+      return;
+    }
     const deepLinkProductId = startArg.startsWith('product_')
       ? startArg.slice('product_'.length).trim()
       : null;
 
     await sendCustomerWelcome(chatId, lang, deepLinkProductId);
+    return;
+  }
+
+  // Receipt upload via photo or PDF/image document (works Strictly via file_id, ZERO disk/R2 storage)
+  if ((message.photo && message.photo.length > 0) || message.document) {
+    await handleCustomerReceiptSubmission(message, lang);
     return;
   }
 
@@ -2160,16 +2572,6 @@ async function handleTelegramCustomerMessage(message: TgMessage): Promise<void> 
     text === BOT_TEXT.en.btnLang
   ) {
     await sendCustomerLanguagePicker(chatId, lang);
-    return;
-  }
-
-  // Save Gemini vision tokens: ignore customer photo-only messages without calling Gemini
-  if (!text && message.photo && message.photo.length > 0) {
-    await sendTelegramMessage(
-      chatId,
-      t.photoIgnoredCustomer,
-      buildMiniAppReplyMarkup(null, lang),
-    );
     return;
   }
 
@@ -2268,11 +2670,12 @@ async function handleTelegramCustomerMessage(message: TgMessage): Promise<void> 
 /** Processes a single Telegram update (runs after we've already replied 200). */
 async function handleTelegramUpdate(update: TgUpdate): Promise<void> {
   if (update.callback_query) {
-    if (!isTelegramOwner(update.callback_query.from.id)) {
-      await handleTelegramCustomerCallback(update.callback_query);
-    } else {
-      await answerCallbackQuery(update.callback_query.id);
+    const cbData = (update.callback_query.data ?? '').trim();
+    if (cbData.startsWith('qr_approve:') || cbData.startsWith('qr_reject:')) {
+      await handleAdminReceiptCallback(update.callback_query);
+      return;
     }
+    await handleTelegramCustomerCallback(update.callback_query);
     return;
   }
 
@@ -2291,7 +2694,7 @@ async function handleTelegramUpdate(update: TgUpdate): Promise<void> {
     const lang = resolveCustomerLang(userId, message.from.language_code);
     await sendTelegramMessage(
       chatId,
-      '👀 <b>Режим клиента включён.</b> Чтобы вернуться к загрузке товаров на сайт, отправьте /owner',
+      '👀 <b>Режим клиента включён.</b> Можно проверять каталог, AI и отправку чека.\nЧтобы вернуться к загрузке товаров на сайт, отправьте /owner',
     );
     await sendCustomerWelcome(chatId, lang);
     return;
@@ -2330,6 +2733,22 @@ async function handleTelegramUpdate(update: TgUpdate): Promise<void> {
     return;
   }
 
+  // Allow owner to test /start pay_<orderId> deep links cleanly
+  if (rawText.startsWith('/start pay_')) {
+    const targetOrderId = rawText.slice('/start pay_'.length).trim();
+    const lang = resolveCustomerLang(userId, message.from.language_code);
+    await handleCustomerPayDeepLink(chatId, message.from, lang, targetOrderId);
+    return;
+  }
+
+  if (message.document && (!message.photo || message.photo.length === 0)) {
+    await sendTelegramMessage(
+      chatId,
+      '📸 Для добавления товара на сайт отправьте <b>фото</b> (не файл).\n<i>Чтобы протестировать отправку PDF-чека как покупатель, сначала включите режим /customer</i>',
+    );
+    return;
+  }
+
   // --- Text messages & Q&A replies (Owner) -----------------------------------
   if (!message.photo || message.photo.length === 0) {
     const text = message.text ?? '';
@@ -2337,7 +2756,7 @@ async function handleTelegramUpdate(update: TgUpdate): Promise<void> {
       pendingSessions.delete(chatId);
       await sendTelegramMessage(
         chatId,
-        `👋 <b>Бот магазина Marvarid Girls (Владелец)</b>\n\n${CAPTION_FORMAT_HELP}\n\n<i>Чтобы посмотреть бота глазами клиента, отправьте /customer</i>`,
+        `👋 <b>Бот магазина Marvarid Girls (Владелец)</b>\n\n${CAPTION_FORMAT_HELP}\n\n<i>Чтобы посмотреть бота глазами клиента или проверить оплату по QR, отправьте /customer</i>`,
         { remove_keyboard: true },
       );
       return;
@@ -2366,10 +2785,35 @@ async function handleTelegramUpdate(update: TgUpdate): Promise<void> {
 }
 
 // =============================================================================
-// 9. PAYMENTS (Payme JSON-RPC + Click) — stub implementation
+// 9. PAYMENTS (Unified QR + Multi-Admin Receipt Verification + Payme/Click)
 // =============================================================================
 
 type OrderStatus = 'pending' | 'processing' | 'paid' | 'shipped' | 'cancelled' | 'refunded';
+
+interface AdminVerificationApproval {
+  admin_id: string;
+  admin_name: string;
+  approved_at: string;
+}
+
+interface AdminVerificationMessageRef {
+  chat_id: string;
+  message_id: number;
+}
+
+interface AdminVerificationsState {
+  required_admin_ids: string[];
+  approvals: Record<string, AdminVerificationApproval>;
+  rejected_by?: {
+    admin_id: string;
+    admin_name: string;
+    rejected_at: string;
+    reason?: string;
+  } | null;
+  admin_messages: Record<string, AdminVerificationMessageRef>;
+  receipt_revision: number;
+  last_file_unique_id?: string;
+}
 
 interface OrderRow {
   id: string;
@@ -2381,13 +2825,918 @@ interface OrderRow {
   payment_perform_time: number | null;
   payment_cancel_time: number | null;
   payment_reason: number | null;
-  user_uid?: string | null;
+  customer_name?: string | null;
+  phone?: string | null;
+  delivery_method?: string | null;
+  address?: string | null;
+  promo_code?: string | null;
+  discount_uzs?: number | null;
   items?: unknown;
+  user_uid?: string | null;
+  user_email?: string | null;
+  receipt_file_id?: string | null;
+  receipt_file_type?: string | null;
+  receipt_caption?: string | null;
+  customer_tg_chat_id?: number | null;
+  customer_tg_user_id?: number | null;
+  customer_tg_lang?: string | null;
+  admin_verifications?: AdminVerificationsState | null;
+  rejection_reason?: string | null;
+  paid_at?: string | null;
+  created_at?: string | null;
 }
 
-const ORDER_COLUMNS =
-  'id,total_uzs,status,payment_provider,payment_transaction_id,' +
-  'payment_create_time,payment_perform_time,payment_cancel_time,payment_reason';
+const ORDER_CORE_COLUMNS = new Set([
+  'status',
+  'payment_provider',
+  'payment_transaction_id',
+  'payment_create_time',
+  'payment_perform_time',
+  'payment_cancel_time',
+  'payment_reason',
+  'paid_at',
+  'total_uzs',
+]);
+
+const ORDER_EXTENDED_RECEIPT_COLUMNS = new Set([
+  'receipt_file_id',
+  'receipt_file_type',
+  'receipt_caption',
+  'customer_tg_chat_id',
+  'customer_tg_user_id',
+  'customer_tg_lang',
+  'admin_verifications',
+  'rejection_reason',
+]);
+
+const PENDING_RECEIPT_ORDER_TTL_MS = 60 * 60 * 1000;
+const pendingReceiptOrderByUser = new Map<number, { orderId: string; expiresAt: number }>();
+const pendingReceiptMediaByUser = new Map<
+  number,
+  {
+    fileId: string;
+    fileUniqueId: string;
+    fileType: 'photo' | 'document';
+    caption: string;
+    expiresAt: number;
+  }
+>();
+
+/** In-memory resilience cache in case extended DB columns haven't been migrated via ALTER TABLE yet. */
+const orderMetaFallbackCache = new Map<string, Partial<OrderRow>>();
+let loggedMissingOrderColumnWarning = false;
+
+/** Serializes concurrent operations (receipt submit, admin clicks, cancellation) per orderId. */
+const orderActionLocks = new Map<string, Promise<unknown>>();
+function withOrderLock<T>(orderId: string, fn: () => Promise<T>): Promise<T> {
+  const prev = orderActionLocks.get(orderId) ?? Promise.resolve();
+  const next = prev.catch(() => undefined).then(fn);
+  const cleanup = next.then(
+    () => {
+      if (orderActionLocks.get(orderId) === cleanup) {
+        orderActionLocks.delete(orderId);
+      }
+    },
+    () => {
+      if (orderActionLocks.get(orderId) === cleanup) {
+        orderActionLocks.delete(orderId);
+      }
+    },
+  );
+  orderActionLocks.set(orderId, cleanup);
+  return next;
+}
+
+function shortOrderId(id: string): string {
+  return id.length > 14 ? id.slice(0, 8).toUpperCase() : id;
+}
+
+function buildTelegramReceiptDeepLink(orderId: string): string | null {
+  const uname = (resolvedBotUsername ?? config.telegramBotUsername ?? '').replace(/^@/, '').trim();
+  if (!uname) return null;
+  return `https://t.me/${uname}?start=pay_${encodeURIComponent(orderId)}`;
+}
+
+function mergeOrderWithFallbackCache(row: OrderRow): OrderRow {
+  const extra = orderMetaFallbackCache.get(row.id);
+  if (!extra) return row;
+  return {
+    ...extra,
+    ...row,
+    receipt_file_id: row.receipt_file_id ?? extra.receipt_file_id ?? null,
+    receipt_file_type: row.receipt_file_type ?? extra.receipt_file_type ?? null,
+    receipt_caption: row.receipt_caption ?? extra.receipt_caption ?? null,
+    customer_tg_chat_id: row.customer_tg_chat_id ?? extra.customer_tg_chat_id ?? null,
+    customer_tg_user_id: row.customer_tg_user_id ?? extra.customer_tg_user_id ?? null,
+    customer_tg_lang: row.customer_tg_lang ?? extra.customer_tg_lang ?? null,
+    admin_verifications: row.admin_verifications ?? extra.admin_verifications ?? null,
+    rejection_reason: row.rejection_reason ?? extra.rejection_reason ?? null,
+    customer_name: row.customer_name ?? extra.customer_name ?? null,
+    phone: row.phone ?? extra.phone ?? null,
+    delivery_method: row.delivery_method ?? extra.delivery_method ?? null,
+    address: row.address ?? extra.address ?? null,
+    promo_code: row.promo_code ?? extra.promo_code ?? null,
+    discount_uzs: row.discount_uzs ?? extra.discount_uzs ?? null,
+    items: row.items ?? extra.items ?? null,
+    user_uid: row.user_uid ?? extra.user_uid ?? null,
+    user_email: row.user_email ?? extra.user_email ?? null,
+  };
+}
+
+function saveOrderFallbackMeta(orderId: string, patch: Record<string, unknown>): void {
+  if (orderMetaFallbackCache.size > 2000) orderMetaFallbackCache.clear();
+  const prev = orderMetaFallbackCache.get(orderId) ?? {};
+  orderMetaFallbackCache.set(orderId, {
+    ...prev,
+    ...(patch as Partial<OrderRow>),
+  });
+}
+
+function isMissingColumnError(err: { code?: string; message?: string } | null): boolean {
+  if (!err) return false;
+  const code = err.code ?? '';
+  const msg = (err.message ?? '').toLowerCase();
+  return (
+    code === '42703' ||
+    code === 'PGRST204' ||
+    msg.includes('column') ||
+    msg.includes('schema cache')
+  );
+}
+
+function stripExtendedReceiptColumns(patch: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(patch)) {
+    if (!ORDER_EXTENDED_RECEIPT_COLUMNS.has(k)) {
+      out[k] = v;
+    }
+  }
+  return out;
+}
+
+function stripToCoreOrderColumns(patch: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(patch)) {
+    if (ORDER_CORE_COLUMNS.has(k)) {
+      out[k] = v;
+    }
+  }
+  return out;
+}
+
+function warnMissingOrderColumnsOnce(detail: string): void {
+  if (loggedMissingOrderColumnWarning) return;
+  loggedMissingOrderColumnWarning = true;
+  console.warn(
+    `[supabase] Extended orders columns missing (${detail}). Using in-memory fallback for receipt metadata. Run the ALTER TABLE orders SQL from backend/server.ts comments.`,
+  );
+}
+
+async function persistOrderMetaSilently(
+  orderId: string,
+  patch: Record<string, unknown>,
+): Promise<void> {
+  saveOrderFallbackMeta(orderId, patch);
+  const { error } = await supabase.from('orders').update(patch).eq('id', orderId);
+  if (error && isMissingColumnError(error)) {
+    warnMissingOrderColumnsOnce(error.message);
+    const coreOrLegacy = stripExtendedReceiptColumns(patch);
+    if (Object.keys(coreOrLegacy).length > 0) {
+      await supabase.from('orders').update(coreOrLegacy).eq('id', orderId);
+    }
+  }
+}
+
+function normalizeAdminVerifications(raw: unknown): AdminVerificationsState {
+  if (!isRecord(raw)) {
+    return {
+      required_admin_ids: [...config.adminTelegramIds],
+      approvals: {},
+      rejected_by: null,
+      admin_messages: {},
+      receipt_revision: 0,
+    };
+  }
+
+  const reqIds = Array.isArray(raw.required_admin_ids)
+    ? raw.required_admin_ids.map(String).filter(Boolean)
+    : [...config.adminTelegramIds];
+
+  const approvals: Record<string, AdminVerificationApproval> = {};
+  if (isRecord(raw.approvals)) {
+    for (const [k, v] of Object.entries(raw.approvals)) {
+      if (isRecord(v)) {
+        approvals[k] = {
+          admin_id: String(v.admin_id ?? k),
+          admin_name: String(v.admin_name ?? `Admin ${k}`),
+          approved_at: String(v.approved_at ?? ''),
+        };
+      }
+    }
+  }
+
+  const adminMessages: Record<string, AdminVerificationMessageRef> = {};
+  if (isRecord(raw.admin_messages)) {
+    for (const [k, v] of Object.entries(raw.admin_messages)) {
+      if (isRecord(v) && Number.isFinite(Number(v.message_id))) {
+        adminMessages[k] = {
+          chat_id: String(v.chat_id ?? k),
+          message_id: Number(v.message_id),
+        };
+      }
+    }
+  }
+
+  const rejectedBy = isRecord(raw.rejected_by)
+    ? {
+        admin_id: String(raw.rejected_by.admin_id ?? ''),
+        admin_name: String(raw.rejected_by.admin_name ?? 'Admin'),
+        rejected_at: String(raw.rejected_by.rejected_at ?? ''),
+        reason:
+          typeof raw.rejected_by.reason === 'string' ? raw.rejected_by.reason : undefined,
+      }
+    : null;
+
+  return {
+    required_admin_ids: reqIds.length > 0 ? reqIds : [...config.adminTelegramIds],
+    approvals,
+    rejected_by: rejectedBy,
+    admin_messages: adminMessages,
+    receipt_revision: Math.max(0, Math.floor(Number(raw.receipt_revision ?? 0) || 0)),
+    last_file_unique_id:
+      typeof raw.last_file_unique_id === 'string' ? raw.last_file_unique_id : undefined,
+  };
+}
+
+function getOrderVerificationProgress(order: Partial<OrderRow>): {
+  approved_count: number;
+  required_count: number;
+  rejected: boolean;
+  receipt_submitted: boolean;
+} {
+  const merged =
+    order.id && orderMetaFallbackCache.has(order.id)
+      ? ({ ...orderMetaFallbackCache.get(order.id), ...order } as Partial<OrderRow>)
+      : order;
+  const verif = normalizeAdminVerifications(merged.admin_verifications);
+  const approvedCount = verif.required_admin_ids.filter((id) =>
+    Boolean(verif.approvals[id]),
+  ).length;
+  return {
+    approved_count: approvedCount,
+    required_count: verif.required_admin_ids.length,
+    rejected: Boolean(verif.rejected_by),
+    receipt_submitted: Boolean(merged.receipt_file_id) || verif.receipt_revision > 0,
+  };
+}
+
+function formatReadableAddressForTg(rawAddress?: string | null): string {
+  if (!rawAddress || rawAddress.trim() === '') return '—';
+  const marker = ' || MAP: ';
+  const idx = rawAddress.indexOf(marker);
+  if (idx === -1) return escapeHtml(rawAddress);
+  const textPart = rawAddress.slice(0, idx).trim();
+  const mapUrl = rawAddress.slice(idx + marker.length).trim();
+  if (mapUrl.startsWith('https://')) {
+    return `${escapeHtml(textPart)} (<a href="${escapeHtml(mapUrl)}">📍 карта</a>)`;
+  }
+  return escapeHtml(textPart || rawAddress);
+}
+
+function formatOrderItemsForTg(rawItems: unknown, maxLines = 12): string {
+  if (!Array.isArray(rawItems) || rawItems.length === 0) return '• —';
+  const valid = rawItems.filter(isRecord);
+  const lines = valid.slice(0, maxLines).map((item) => {
+    const title = escapeHtml(String(item.title ?? 'Товар').slice(0, 60));
+    const size = escapeHtml(String(item.size ?? ''));
+    const qty = Math.max(1, Number(item.quantity ?? 1) || 1);
+    const unitPrice = Math.max(0, Number(item.priceUzs ?? 0) || 0);
+    return `• ${title} (${size} × ${qty}) — ${formatUzsTg(unitPrice * qty)}`;
+  });
+  if (valid.length > maxLines) {
+    lines.push(`• … и ещё ${valid.length - maxLines} поз.`);
+  }
+  return lines.join('\n');
+}
+
+function formatOrderSummaryHtml(order: OrderRow, headerHtml: string): string {
+  const deliveryLabel =
+    order.delivery_method === 'pickup' ? 'Самовывоз (Шайхантахур)' : 'Яндекс Доставка';
+  const promoLine = order.promo_code
+    ? `\n🎟 <b>Промокод:</b> ${escapeHtml(order.promo_code)} (−${formatUzsTg(Number(order.discount_uzs ?? 0))})`
+    : '';
+  const accountLabel = order.user_email
+    ? escapeHtml(order.user_email)
+    : order.user_uid
+    ? escapeHtml(order.user_uid)
+    : '—';
+
+  return (
+    `${headerHtml}\n` +
+    `🆔 ID: <code>${escapeHtml(order.id)}</code>\n` +
+    `👤 <b>Покупатель:</b> ${escapeHtml(order.customer_name ?? 'Покупатель')}\n` +
+    `📞 <b>Телефон:</b> <code>${escapeHtml(order.phone ?? '—')}</code>\n` +
+    `🚚 <b>Доставка:</b> ${deliveryLabel}\n` +
+    `📍 <b>Адрес:</b> ${formatReadableAddressForTg(order.address)}\n` +
+    `🔐 <b>Аккаунт:</b> ${accountLabel}${promoLine}\n` +
+    `💳 <b>Оплата:</b> Единый QR-код (${escapeHtml(order.payment_provider ?? 'qr')})\n\n` +
+    `🛍 <b>Состав заказа:</b>\n${formatOrderItemsForTg(order.items)}\n\n` +
+    `💰 <b>Итого: ${formatUzsTg(Number(order.total_uzs))}</b>`
+  );
+}
+
+function buildAdminReceiptCaptionHtml(
+  order: OrderRow,
+  verif: AdminVerificationsState,
+  fromUser?: TgUser | null,
+): string {
+  const required = verif.required_admin_ids;
+  const approvedCount = required.filter((id) => Boolean(verif.approvals[id])).length;
+  const totalAdmins = required.length;
+
+  const senderLabel = fromUser
+    ? `${escapeHtml([fromUser.first_name, fromUser.last_name].filter(Boolean).join(' ') || 'Клиент')}${
+        fromUser.username ? ` (@${escapeHtml(fromUser.username)})` : ''
+      }`
+    : order.customer_tg_user_id
+    ? `TG ID ${order.customer_tg_user_id}`
+    : 'Клиент';
+
+  const statusLines = required.map((adminId) => {
+    const app = verif.approvals[adminId];
+    if (app) return `✅ ${escapeHtml(app.admin_name)} (${escapeHtml(adminId)})`;
+    if (verif.rejected_by?.admin_id === adminId) {
+      return `❌ ${escapeHtml(verif.rejected_by.admin_name)} (${escapeHtml(adminId)}) — отклонён`;
+    }
+    return `⏳ Админ <code>${escapeHtml(adminId)}</code>`;
+  });
+
+  let headline = `🧾 <b>Чек оплаты (рев. #${verif.receipt_revision}) · Заказ #${escapeHtml(
+    shortOrderId(order.id),
+  )}</b>`;
+  if (verif.rejected_by) {
+    headline = `❌ <b>ЧЕК ОТКЛОНЁН (${escapeHtml(
+      verif.rejected_by.admin_name,
+    )}) · Заказ #${escapeHtml(shortOrderId(order.id))}</b>`;
+  } else if (approvedCount >= totalAdmins && totalAdmins > 0) {
+    headline = `✅ <b>ОПЛАТА ПОДТВЕРЖДЕНА (${approvedCount}/${totalAdmins}) · Заказ #${escapeHtml(
+      shortOrderId(order.id),
+    )}</b>`;
+  }
+
+  const captionNote = order.receipt_caption
+    ? `\n💬 <i>Подпись к чеку:</i> ${escapeHtml(order.receipt_caption.slice(0, 140))}`
+    : '';
+
+  return (
+    `${headline}\n` +
+    `🆔 <code>${escapeHtml(order.id)}</code>\n` +
+    `👤 <b>Клиент:</b> ${escapeHtml(order.customer_name ?? 'Покупатель')} · 📞 <code>${escapeHtml(
+      order.phone ?? '—',
+    )}</code>\n` +
+    `📲 <b>Отправил чек:</b> ${senderLabel}${captionNote}\n` +
+    `💰 <b>Сумма к оплате: ${formatUzsTg(Number(order.total_uzs))}</b>\n\n` +
+    `🛍 ${formatOrderItemsForTg(order.items, 6).replace(/\n/g, '\n')}\n\n` +
+    `🔐 <b>Проверка админами (${approvedCount}/${totalAdmins}):</b>\n` +
+    statusLines.join('\n')
+  );
+}
+
+function buildAdminVerificationMarkup(orderId: string, revision: number): Record<string, unknown> {
+  return {
+    inline_keyboard: [
+      [
+        { text: '✅ Подтвердить', callback_data: `qr_approve:${orderId}:${revision}` },
+        { text: '❌ Отклонить', callback_data: `qr_reject:${orderId}:${revision}` },
+      ],
+    ],
+  };
+}
+
+function buildCustomerQrInstructionHtml(order: OrderRow, lang: BotLang): string {
+  const shortId = escapeHtml(shortOrderId(order.id));
+  const totalStr = formatUzsTg(Number(order.total_uzs));
+  const card = escapeHtml(config.unifiedQrCardNumber);
+
+  if (lang === 'uz') {
+    return (
+      `💳 <b>Buyurtma #${shortId} · Yagona QR-kod orqali to‘lov</b>\n\n` +
+      `💰 To‘lov summasi: <b>${totalStr}</b>\n` +
+      `💳 QR biznes-karta: <code>${card}</code>\n` +
+      `🆔 Buyurtma ID: <code>${escapeHtml(order.id)}</code>\n\n` +
+      `Istalgan bank yoki to‘lov ilovasida (Click, Payme, Uzum, Paynet va b.) QR-kod orqali to‘lov qiling va <b>chek rasmini (skrinshot) yoki PDF-faylni shu chatga yuboring</b>.\n\n` +
+      `⏳ Barcha administratorlar chekni tasdiqlagach, buyurtma holati avtomatik «To‘langan»ga o‘zgaradi.`
+    );
+  }
+  if (lang === 'en') {
+    return (
+      `💳 <b>Order #${shortId} · Unified QR Payment</b>\n\n` +
+      `💰 Amount due: <b>${totalStr}</b>\n` +
+      `💳 QR Business Card: <code>${card}</code>\n` +
+      `🆔 Order ID: <code>${escapeHtml(order.id)}</code>\n\n` +
+      `Pay via Unified QR Code in any banking or payment app, then <b>send your receipt screenshot or PDF file directly into this chat</b>.\n\n` +
+      `⏳ Once all store admins confirm your receipt, your order will be marked as Paid automatically.`
+    );
+  }
+  return (
+    `💳 <b>Заказ #${shortId} · Оплата по Единому QR-коду</b>\n\n` +
+    `💰 Сумма к оплате: <b>${totalStr}</b>\n` +
+    `💳 Карта по QR: <code>${card}</code>\n` +
+    `🆔 ID заказа: <code>${escapeHtml(order.id)}</code>\n\n` +
+    `Оплатите по Единому QR-коду в любом банковском или платёжном приложении и <b>отправьте фото (скриншот) или PDF-файл чека прямо в этот чат</b>.\n\n` +
+    `⏳ Заказ перейдёт в статус «Оплачен», как только все администраторы подтвердят чек.`
+  );
+}
+
+async function notifyAdminsNewOrder(order: OrderRow): Promise<void> {
+  const shortId = escapeHtml(shortOrderId(order.id));
+  const msgHtml =
+    `${formatOrderSummaryHtml(
+      order,
+      `🆕 <b>Новый заказ #${shortId}</b>`,
+    )}\n\n⏳ <i>Оплата по Единому QR-коду — ожидается чек от покупателя.</i>`;
+
+  const results = await Promise.allSettled(
+    config.adminTelegramIds.map((adminId) => sendTelegramMessageWithResult(adminId, msgHtml)),
+  );
+
+  results.forEach((res, idx) => {
+    const adminId = config.adminTelegramIds[idx];
+    if (res.status === 'fulfilled' && !res.value.ok) {
+      console.warn(`[orders] Could not notify admin ${adminId} about order ${order.id}: ${res.value.error}`);
+    }
+  });
+}
+
+async function notifyAdminsOrderCancelled(
+  order: OrderRow,
+  actorLabel: string,
+): Promise<void> {
+  const merged = mergeOrderWithFallbackCache(order);
+  const verif = normalizeAdminVerifications(merged.admin_verifications);
+
+  // Remove stale inline buttons on any existing receipt messages for this order
+  const msgRefs = Object.values(verif.admin_messages);
+  if (msgRefs.length > 0) {
+    const updatedCaption =
+      `🚫 <b>ЗАКАЗ ОТМЕНЁН (${escapeHtml(actorLabel)}) · #${escapeHtml(
+        shortOrderId(order.id),
+      )}</b>\n` +
+      `🆔 <code>${escapeHtml(order.id)}</code>\n` +
+      `💰 Сумма: ${formatUzsTg(Number(order.total_uzs))}`;
+    await Promise.allSettled(
+      msgRefs.map((ref) =>
+        editTelegramMediaCaptionAndMarkup(ref.chat_id, ref.message_id, updatedCaption, {
+          inline_keyboard: [],
+        }),
+      ),
+    );
+  }
+
+  const notice =
+    `🚫 <b>Заказ #${escapeHtml(shortOrderId(order.id))} отменён</b> (${escapeHtml(actorLabel)})\n` +
+    `👤 ${escapeHtml(order.customer_name ?? 'Покупатель')} · 💰 ${formatUzsTg(
+      Number(order.total_uzs),
+    )}\n` +
+    `📦 Товары возвращены на склад.`;
+
+  await Promise.allSettled(
+    config.adminTelegramIds.map((adminId) => sendTelegramMessageWithResult(adminId, notice)),
+  );
+}
+
+async function findOpenOrdersForTelegramUser(tgUserId: number): Promise<OrderRow[]> {
+  const uid = `tg:${tgUserId}`;
+  const seen = new Map<string, OrderRow>();
+
+  const { data: byUid } = await supabase
+    .from('orders')
+    .select('*')
+    .eq('user_uid', uid)
+    .in('status', ['pending', 'processing'])
+    .order('created_at', { ascending: false })
+    .limit(10);
+
+  if (Array.isArray(byUid)) {
+    for (const r of byUid as OrderRow[]) {
+      seen.set(r.id, mergeOrderWithFallbackCache(r));
+    }
+  }
+
+  // Also check fallback cache for orders bound via /start pay_<orderId>
+  for (const [id, meta] of orderMetaFallbackCache.entries()) {
+    if (meta.customer_tg_user_id === tgUserId && !seen.has(id)) {
+      const row = await findOrderById(id);
+      if (row && (row.status === 'pending' || row.status === 'processing')) {
+        seen.set(id, row);
+      }
+    }
+  }
+
+  return [...seen.values()];
+}
+
+async function processReceiptForOrder(params: {
+  orderId: string;
+  fileId: string;
+  fileUniqueId: string;
+  fileType: 'photo' | 'document';
+  caption: string;
+  chatId: number;
+  from: TgUser;
+  lang: BotLang;
+}): Promise<void> {
+  await withOrderLock(params.orderId, async () => {
+    const current = await findOrderById(params.orderId);
+    if (!current) {
+      await sendTelegramMessage(params.chatId, BOT_TEXT[params.lang].photoIgnoredCustomer);
+      return;
+    }
+
+    const shortId = shortOrderId(current.id);
+    if (current.status === 'paid' || current.status === 'shipped') {
+      await sendTelegramMessage(
+        params.chatId,
+        params.lang === 'uz'
+          ? `✅ <b>#${escapeHtml(shortId)}</b> buyurtmasi allaqachon to‘langan.`
+          : params.lang === 'en'
+          ? `✅ Order <b>#${escapeHtml(shortId)}</b> is already marked as Paid.`
+          : `✅ Заказ <b>#${escapeHtml(shortId)}</b> уже оплачен.`,
+      );
+      return;
+    }
+
+    if (current.status === 'cancelled' || current.status === 'refunded') {
+      await sendTelegramMessage(
+        params.chatId,
+        params.lang === 'uz'
+          ? `❌ <b>#${escapeHtml(shortId)}</b> buyurtmasi bekor qilingan. Yangi buyurtma bering.`
+          : params.lang === 'en'
+          ? `❌ Order <b>#${escapeHtml(shortId)}</b> was cancelled. Please place a new order.`
+          : `❌ Заказ <b>#${escapeHtml(shortId)}</b> отменён. Оформите новый заказ на сайте.`,
+      );
+      return;
+    }
+
+    const prevVerif = normalizeAdminVerifications(current.admin_verifications);
+
+    // Guard against duplicate re-sending of the exact same Telegram media file
+    if (
+      prevVerif.last_file_unique_id &&
+      prevVerif.last_file_unique_id === params.fileUniqueId
+    ) {
+      const doneCount = prevVerif.required_admin_ids.filter((id) =>
+        Boolean(prevVerif.approvals[id]),
+      ).length;
+      await sendTelegramMessage(
+        params.chatId,
+        params.lang === 'uz'
+          ? `ℹ️ Bu chek allaqachon qabul qilingan (${doneCount}/${prevVerif.required_admin_ids.length} tasdiqlash).`
+          : params.lang === 'en'
+          ? `ℹ️ This receipt was already received (${doneCount}/${prevVerif.required_admin_ids.length} approvals).`
+          : `ℹ️ Этот чек уже получен и проверяется (${doneCount}/${prevVerif.required_admin_ids.length} подтверждений).`,
+      );
+      return;
+    }
+
+    // Clear inline buttons on old admin receipt messages if customer re-uploaded a new screenshot/PDF
+    const previousMsgRefs = Object.values(prevVerif.admin_messages);
+    if (previousMsgRefs.length > 0) {
+      await Promise.allSettled(
+        previousMsgRefs.map((ref) =>
+          editTelegramMediaCaptionAndMarkup(
+            ref.chat_id,
+            ref.message_id,
+            `🔄 <b>Заменён новым чеком</b> · Заказ #${escapeHtml(shortId)}`,
+            { inline_keyboard: [] },
+          ),
+        ),
+      );
+    }
+
+    const nextRevision = prevVerif.receipt_revision + 1;
+    const nextVerif: AdminVerificationsState = {
+      required_admin_ids: [...config.adminTelegramIds],
+      approvals: {},
+      rejected_by: null,
+      admin_messages: {},
+      receipt_revision: nextRevision,
+      last_file_unique_id: params.fileUniqueId,
+    };
+
+    const patch: Record<string, unknown> = {
+      status: 'processing',
+      receipt_file_id: params.fileId,
+      receipt_file_type: params.fileType,
+      receipt_caption: params.caption || null,
+      customer_tg_chat_id: params.chatId,
+      customer_tg_user_id: params.from.id,
+      customer_tg_lang: params.lang,
+      admin_verifications: nextVerif,
+      rejection_reason: null,
+    };
+
+    const updatedOrder = await updateOrderResilient(current.id, patch);
+    const enrichedOrder: OrderRow = {
+      ...current,
+      ...updatedOrder,
+      receipt_file_id: params.fileId,
+      receipt_file_type: params.fileType,
+      receipt_caption: params.caption || null,
+      customer_tg_chat_id: params.chatId,
+      customer_tg_user_id: params.from.id,
+      customer_tg_lang: params.lang,
+      admin_verifications: nextVerif,
+    };
+
+    const captionHtml = buildAdminReceiptCaptionHtml(enrichedOrder, nextVerif, params.from);
+    const replyMarkup = buildAdminVerificationMarkup(current.id, nextRevision);
+
+    // Strictly forward by file_id ONLY (NO file download, NO disk/R2/DB binary storage)
+    const sendResults = await Promise.allSettled(
+      nextVerif.required_admin_ids.map(async (adminId) => {
+        const res = await sendReceiptMediaByFileId(
+          adminId,
+          params.fileId,
+          params.fileType,
+          captionHtml,
+          replyMarkup,
+        );
+        return { adminId, res };
+      }),
+    );
+
+    let deliveredCount = 0;
+    for (const item of sendResults) {
+      if (item.status === 'fulfilled' && item.value.res.ok && item.value.res.messageId) {
+        deliveredCount += 1;
+        nextVerif.admin_messages[item.value.adminId] = {
+          chat_id: item.value.adminId,
+          message_id: item.value.res.messageId,
+        };
+      }
+    }
+
+    await persistOrderMetaSilently(current.id, {
+      admin_verifications: nextVerif,
+    });
+
+    if (deliveredCount === 0) {
+      await sendTelegramMessage(
+        params.chatId,
+        params.lang === 'uz'
+          ? '⚠️ Chek saqlandi, lekin adminlar bilan bog‘lanib bo‘lmadi. Iltimos, +998 33 571 11 12 raqamiga xabar bering.'
+          : params.lang === 'en'
+          ? '⚠️ Receipt saved, but admin chats are temporarily unreachable. Please contact +998 33 571 11 12.'
+          : '⚠️ Чек получен, но не удалось доставить уведомление в чат администраторов. Свяжитесь с нами: +998 33 571 11 12.',
+      );
+      return;
+    }
+
+    await sendTelegramMessage(
+      params.chatId,
+      params.lang === 'uz'
+        ? `✅ <b>Buyurtma #${escapeHtml(shortId)} uchun chek qabul qilindi!</b>\n\nChek barcha administratorlarga (0/${
+            nextVerif.required_admin_ids.length
+          }) yuborildi. Tasdiqlangach sizga shu yerga xabar keladi.`
+        : params.lang === 'en'
+        ? `✅ <b>Receipt received for Order #${escapeHtml(shortId)}!</b>\n\nForwarded to all store admins (0/${
+            nextVerif.required_admin_ids.length
+          } approved). You will be notified here once verified.`
+        : `✅ <b>Чек по заказу #${escapeHtml(shortId)} принят!</b>\n\nОн отправлен на проверку всем администраторам (0/${
+            nextVerif.required_admin_ids.length
+          }). Как только все подтвердят, мы сразу сообщим вам сюда.`,
+    );
+  });
+}
+
+async function handleAdminReceiptCallback(query: TgCallbackQuery): Promise<void> {
+  const adminUserId = query.from.id;
+  if (!isConfiguredOwner(adminUserId)) {
+    await answerCallbackQuery(
+      query.id,
+      '⛔️ Только авторизованные администраторы могут подтверждать оплату.',
+      true,
+    );
+    return;
+  }
+
+  const rawData = (query.data ?? '').trim();
+  const isApprove = rawData.startsWith('qr_approve:');
+  const isReject = rawData.startsWith('qr_reject:');
+  if (!isApprove && !isReject) {
+    await answerCallbackQuery(query.id);
+    return;
+  }
+
+  const parts = rawData.split(':');
+  const orderId = (parts[1] ?? '').trim();
+  const targetRevision = Math.max(0, Number(parts[2] ?? 0) || 0);
+  if (!orderId) {
+    await answerCallbackQuery(query.id, 'Некорректные данные заказа', true);
+    return;
+  }
+
+  const adminKey = String(adminUserId);
+  const adminName =
+    [query.from.first_name, query.from.last_name].filter(Boolean).join(' ').trim() ||
+    (query.from.username ? `@${query.from.username}` : `Admin ${adminKey}`);
+
+  await withOrderLock(orderId, async () => {
+    const order = await findOrderById(orderId);
+    if (!order) {
+      if (query.message) {
+        await clearTelegramInlineKeyboard(query.message.chat.id, query.message.message_id);
+      }
+      await answerCallbackQuery(query.id, '❌ Заказ не найден.', true);
+      return;
+    }
+
+    const verif = normalizeAdminVerifications(order.admin_verifications);
+
+    if (order.status === 'paid' || order.status === 'shipped') {
+      if (query.message) {
+        await clearTelegramInlineKeyboard(query.message.chat.id, query.message.message_id);
+      }
+      await answerCallbackQuery(query.id, '✅ Заказ уже подтверждён и оплачен.', true);
+      return;
+    }
+
+    if (order.status === 'cancelled' || order.status === 'refunded') {
+      if (query.message) {
+        await clearTelegramInlineKeyboard(query.message.chat.id, query.message.message_id);
+      }
+      await answerCallbackQuery(query.id, '🚫 Заказ уже отменён.', true);
+      return;
+    }
+
+    if (targetRevision > 0 && verif.receipt_revision > 0 && verif.receipt_revision !== targetRevision) {
+      if (query.message) {
+        await clearTelegramInlineKeyboard(query.message.chat.id, query.message.message_id);
+      }
+      await answerCallbackQuery(
+        query.id,
+        '⚠️ Покупатель отправил более новый чек. Проверьте последнее сообщение.',
+        true,
+      );
+      return;
+    }
+
+    // Ensure admin is registered cleanly if required list omitted them
+    if (!verif.required_admin_ids.includes(adminKey)) {
+      await answerCallbackQuery(
+        query.id,
+        '⚠️ Ваш ID не входит в список проверяющих для этого чека.',
+        true,
+      );
+      return;
+    }
+
+    const shortId = shortOrderId(order.id);
+    const customerChatId =
+      order.customer_tg_chat_id ??
+      order.customer_tg_user_id ??
+      (order.user_uid?.startsWith('tg:') ? Number(order.user_uid.slice(3)) : null);
+    const customerLang: BotLang =
+      order.customer_tg_lang === 'uz' || order.customer_tg_lang === 'en'
+        ? order.customer_tg_lang
+        : 'ru';
+
+    if (isApprove) {
+      if (verif.approvals[adminKey]) {
+        await answerCallbackQuery(query.id, '✅ Вы уже подтвердили этот чек.', false);
+        return;
+      }
+
+      verif.approvals[adminKey] = {
+        admin_id: adminKey,
+        admin_name: adminName,
+        approved_at: new Date().toISOString(),
+      };
+
+      const requiredIds = verif.required_admin_ids;
+      const approvedCount = requiredIds.filter((id) => Boolean(verif.approvals[id])).length;
+      const totalAdmins = requiredIds.length;
+      const allApproved = approvedCount >= totalAdmins && totalAdmins > 0;
+
+      if (allApproved) {
+        const nowMs = Date.now();
+        const nowIso = new Date(nowMs).toISOString();
+        const updated = await transitionOrderFlexible(order.id, ['processing', 'pending'], {
+          status: 'paid',
+          paid_at: nowIso,
+          payment_perform_time: nowMs,
+          admin_verifications: verif,
+        });
+
+        if (!updated) {
+          await answerCallbackQuery(query.id, '⚠️ Статус заказа уже изменился.', true);
+          return;
+        }
+
+        await answerCallbackQuery(
+          query.id,
+          `🎉 Все админы подтвердили (${approvedCount}/${totalAdmins})! Заказ #${shortId} оплачен.`,
+          false,
+        );
+
+        const finalCaption = buildAdminReceiptCaptionHtml(updated, verif);
+        await Promise.allSettled(
+          Object.values(verif.admin_messages).map((ref) =>
+            editTelegramMediaCaptionAndMarkup(ref.chat_id, ref.message_id, finalCaption, {
+              inline_keyboard: [],
+            }),
+          ),
+        );
+
+        if (customerChatId && Number.isFinite(customerChatId)) {
+          pendingReceiptOrderByUser.delete(customerChatId);
+          await sendTelegramMessage(
+            customerChatId,
+            customerLang === 'uz'
+              ? `🎉 <b>Buyurtma #${escapeHtml(shortId)} uchun to‘lov tasdiqlandi!</b>\n\nBarcha administratorlar chekni tasdiqladi (${approvedCount}/${totalAdmins}). Tez orada buyurtmangizni yuboramiz!`
+              : customerLang === 'en'
+              ? `🎉 <b>Payment for Order #${escapeHtml(shortId)} is confirmed!</b>\n\nAll admins verified your receipt (${approvedCount}/${totalAdmins}). We are preparing your order now!`
+              : `🎉 <b>Оплата заказа #${escapeHtml(shortId)} подтверждена!</b>\n\nВсе администраторы подтвердили ваш чек (${approvedCount}/${totalAdmins}). Мы уже собираем ваш заказ!`,
+          );
+        }
+        return;
+      }
+
+      // Partial approval — keep status = 'processing' until ALL admins confirm
+      await updateOrderResilient(order.id, {
+        status: 'processing',
+        admin_verifications: verif,
+      });
+
+      await answerCallbackQuery(
+        query.id,
+        `✅ Подтверждено (${approvedCount}/${totalAdmins}). Ожидаем остальных админов.`,
+        false,
+      );
+
+      const progressCaption = buildAdminReceiptCaptionHtml(order, verif);
+      const markup = buildAdminVerificationMarkup(order.id, verif.receipt_revision || 1);
+      await Promise.allSettled(
+        Object.values(verif.admin_messages).map((ref) =>
+          editTelegramMediaCaptionAndMarkup(ref.chat_id, ref.message_id, progressCaption, markup),
+        ),
+      );
+      return;
+    }
+
+    // Reject path: cancel order, restore stock, clear buttons, notify all admins + customer
+    const rejectReason = `Отклонён администратором ${adminName}`;
+    verif.rejected_by = {
+      admin_id: adminKey,
+      admin_name: adminName,
+      rejected_at: new Date().toISOString(),
+      reason: rejectReason,
+    };
+
+    const cancelled = await transitionOrderFlexible(order.id, ['processing', 'pending'], {
+      status: 'cancelled',
+      payment_cancel_time: Date.now(),
+      rejection_reason: rejectReason,
+      admin_verifications: verif,
+    });
+
+    if (!cancelled) {
+      await answerCallbackQuery(query.id, '⚠️ Статус заказа уже изменился.', true);
+      return;
+    }
+
+    await restoreStockForOrderItems(cancelled.items ?? order.items);
+    cachedCatalogSnapshot = null;
+
+    await answerCallbackQuery(
+      query.id,
+      `❌ Чек отклонён. Заказ #${shortId} отменён, товары возвращены на склад.`,
+      false,
+    );
+
+    const rejectedCaption = buildAdminReceiptCaptionHtml(cancelled, verif);
+    await Promise.allSettled(
+      Object.values(verif.admin_messages).map((ref) =>
+        editTelegramMediaCaptionAndMarkup(ref.chat_id, ref.message_id, rejectedCaption, {
+          inline_keyboard: [],
+        }),
+      ),
+    );
+
+    if (customerChatId && Number.isFinite(customerChatId)) {
+      pendingReceiptOrderByUser.delete(customerChatId);
+      await sendTelegramMessage(
+        customerChatId,
+        customerLang === 'uz'
+          ? `❌ <b>Buyurtma #${escapeHtml(shortId)} bo‘yicha to‘lov cheki rad etildi.</b>\n\nBuyurtma bekor qilindi. Savollar bo‘lsa: +998 33 571 11 12 / +998 33 571 11 13.`
+          : customerLang === 'en'
+          ? `❌ <b>Payment receipt for Order #${escapeHtml(shortId)} was declined.</b>\n\nThe order has been cancelled. For help contact: +998 33 571 11 12.`
+          : `❌ <b>Чек по заказу #${escapeHtml(shortId)} отклонён.</b>\n\nЗаказ отменён, товары возвращены на склад. Если произошла ошибка, свяжитесь с нами: +998 33 571 11 12 или оформите новый заказ.`,
+      );
+    }
+  });
+}
 
 async function restoreStockForOrderItems(rawItems: unknown): Promise<void> {
   if (!Array.isArray(rawItems) || rawItems.length === 0) return;
@@ -2421,18 +3770,18 @@ async function restoreStockForOrderItems(rawItems: unknown): Promise<void> {
   }
 }
 
-/** Fetches an order by id; returns null if not found / malformed id. */
+/** Fetches an order by id (including extended items/contact/verification columns); returns null if not found. */
 async function findOrderById(orderId: string): Promise<OrderRow | null> {
   const { data, error } = await supabase
     .from('orders')
-    .select(ORDER_COLUMNS)
+    .select('*')
     .eq('id', orderId)
     .maybeSingle();
   if (error) {
     if (error.code === '22P02') return null; // invalid uuid / bigint syntax
     throw new Error(`Supabase order lookup failed: ${error.message}`);
   }
-  return (data as OrderRow | null) ?? null;
+  return data ? mergeOrderWithFallbackCache(data as OrderRow) : null;
 }
 
 /** Fetches an order by provider transaction id. */
@@ -2442,12 +3791,83 @@ async function findOrderByTransactionId(
 ): Promise<OrderRow | null> {
   const { data, error } = await supabase
     .from('orders')
-    .select(ORDER_COLUMNS)
+    .select('*')
     .eq('payment_provider', provider)
     .eq('payment_transaction_id', txId)
     .maybeSingle();
   if (error) throw new Error(`Supabase tx lookup failed: ${error.message}`);
-  return (data as OrderRow | null) ?? null;
+  return data ? mergeOrderWithFallbackCache(data as OrderRow) : null;
+}
+
+async function updateOrderResilient(
+  orderId: string,
+  patch: Record<string, unknown>,
+): Promise<OrderRow> {
+  saveOrderFallbackMeta(orderId, patch);
+  const { data, error } = await supabase
+    .from('orders')
+    .update(patch)
+    .eq('id', orderId)
+    .select('*')
+    .single();
+
+  if (!error && data) {
+    return mergeOrderWithFallbackCache(data as OrderRow);
+  }
+
+  if (error && isMissingColumnError(error)) {
+    warnMissingOrderColumnsOnce(error.message);
+    const corePatch = stripToCoreOrderColumns(patch);
+    const { data: fallbackData, error: fallbackErr } = await supabase
+      .from('orders')
+      .update(corePatch)
+      .eq('id', orderId)
+      .select('*')
+      .single();
+    if (fallbackErr || !fallbackData) {
+      throw new Error(`Supabase order update failed: ${fallbackErr?.message ?? error.message}`);
+    }
+    return mergeOrderWithFallbackCache(fallbackData as OrderRow);
+  }
+
+  throw new Error(`Supabase order update failed: ${error?.message ?? 'Unknown error'}`);
+}
+
+async function transitionOrderFlexible(
+  orderId: string,
+  expectedStatuses: OrderStatus[],
+  patch: Record<string, unknown>,
+): Promise<OrderRow | null> {
+  saveOrderFallbackMeta(orderId, patch);
+  const { data, error } = await supabase
+    .from('orders')
+    .update(patch)
+    .eq('id', orderId)
+    .in('status', expectedStatuses)
+    .select('*');
+
+  if (!error) {
+    const rows = data as unknown as OrderRow[] | null;
+    return rows && rows.length > 0 ? mergeOrderWithFallbackCache(rows[0] as OrderRow) : null;
+  }
+
+  if (isMissingColumnError(error)) {
+    warnMissingOrderColumnsOnce(error.message);
+    const corePatch = stripToCoreOrderColumns(patch);
+    const { data: fallbackData, error: fallbackErr } = await supabase
+      .from('orders')
+      .update(corePatch)
+      .eq('id', orderId)
+      .in('status', expectedStatuses)
+      .select('*');
+    if (fallbackErr) {
+      throw new Error(`Supabase order update failed: ${fallbackErr.message}`);
+    }
+    const rows = fallbackData as unknown as OrderRow[] | null;
+    return rows && rows.length > 0 ? mergeOrderWithFallbackCache(rows[0] as OrderRow) : null;
+  }
+
+  throw new Error(`Supabase order update failed: ${error.message}`);
 }
 
 /**
@@ -2460,15 +3880,7 @@ async function transitionOrder(
   expectedStatus: OrderStatus,
   patch: Record<string, unknown>,
 ): Promise<OrderRow | null> {
-  const { data, error } = await supabase
-    .from('orders')
-    .update(patch)
-    .eq('id', orderId)
-    .eq('status', expectedStatus)
-    .select(ORDER_COLUMNS);
-  if (error) throw new Error(`Supabase order update failed: ${error.message}`);
-  const rows = data as unknown as OrderRow[] | null;
-  return rows && rows.length > 0 ? (rows[0] as OrderRow) : null;
+  return transitionOrderFlexible(orderId, [expectedStatus], patch);
 }
 
 // ---------------------------- Payme (JSON-RPC 2.0) ---------------------------
@@ -3203,7 +4615,7 @@ app.post(
     const phone = typeof body.phone === 'string' ? body.phone.trim().slice(0, 30) : '';
     const deliveryMethod = body.deliveryMethod === 'pickup' ? 'pickup' : 'courier';
     const address = typeof body.address === 'string' ? body.address.trim().slice(0, 300) : '';
-    const paymentProvider = typeof body.paymentProvider === 'string' ? body.paymentProvider : 'Click';
+    const paymentProvider = typeof body.paymentProvider === 'string' ? body.paymentProvider : 'qr';
     const promoCode = typeof body.promoCode === 'string' ? body.promoCode.trim().toUpperCase().slice(0, 40) : undefined;
     const rawItems = Array.isArray(body.items) ? body.items : [];
 
@@ -3322,11 +4734,24 @@ app.post(
     // Delivery is via Yandex Delivery (paid by customer at Yandex rate) or free pickup
     const deliveryFeeUzs = 0;
     const totalUzs = Math.max(0, subtotalUzs - discountUzs + deliveryFeeUzs);
+    const providerKey = paymentProvider.toLowerCase();
+    const initialVerif: AdminVerificationsState = {
+      required_admin_ids: [...config.adminTelegramIds],
+      approvals: {},
+      rejected_by: null,
+      admin_messages: {},
+      receipt_revision: 0,
+    };
+
+    const tgUserId =
+      verifiedUser.provider === 'telegram' && verifiedUser.uid.startsWith('tg:')
+        ? Number(verifiedUser.uid.slice(3)) || null
+        : null;
 
     const legacyPayload = {
       total_uzs: totalUzs,
       status: 'pending',
-      payment_provider: paymentProvider.toLowerCase(),
+      payment_provider: providerKey,
       customer_name: customerName,
       phone,
       delivery_method: deliveryMethod,
@@ -3340,6 +4765,8 @@ app.post(
       ...legacyPayload,
       user_uid: verifiedUser.uid,
       user_email: verifiedUser.email,
+      ...(tgUserId ? { customer_tg_chat_id: tgUserId, customer_tg_user_id: tgUserId } : {}),
+      admin_verifications: initialVerif,
     };
 
     let insertedOrder: Record<string, unknown> | null = null;
@@ -3350,33 +4777,47 @@ app.post(
       .single();
 
     if (orderErr) {
-      // Fallback 1: without user_uid / user_email if not migrated yet
+      // Fallback 1: without extended receipt/user columns if not migrated yet
       const { data: legacyData, error: legacyErr } = await supabase
         .from('orders')
-        .insert(legacyPayload)
+        .insert({
+          ...legacyPayload,
+          user_uid: verifiedUser.uid,
+          user_email: verifiedUser.email,
+        })
         .select('*')
         .single();
 
       if (!legacyErr && legacyData) {
         insertedOrder = legacyData as Record<string, unknown>;
       } else {
-        // Fallback 2: minimal initial SQL schema
-        const { data: fallbackOrder, error: fallbackErr } = await supabase
+        const { data: legacyDataNoUser, error: legacyNoUserErr } = await supabase
           .from('orders')
-          .insert({
-            total_uzs: totalUzs,
-            status: 'pending',
-            payment_provider: paymentProvider.toLowerCase(),
-          })
+          .insert(legacyPayload)
           .select('*')
           .single();
 
-        if (fallbackErr || !fallbackOrder) {
-          throw new Error(
-            `Supabase order insert failed: ${fallbackErr?.message ?? orderErr.message}`,
-          );
+        if (!legacyNoUserErr && legacyDataNoUser) {
+          insertedOrder = legacyDataNoUser as Record<string, unknown>;
+        } else {
+          // Fallback 2: minimal initial SQL schema
+          const { data: fallbackOrder, error: fallbackErr } = await supabase
+            .from('orders')
+            .insert({
+              total_uzs: totalUzs,
+              status: 'pending',
+              payment_provider: providerKey,
+            })
+            .select('*')
+            .single();
+
+          if (fallbackErr || !fallbackOrder) {
+            throw new Error(
+              `Supabase order insert failed: ${fallbackErr?.message ?? orderErr.message}`,
+            );
+          }
+          insertedOrder = fallbackOrder as Record<string, unknown>;
         }
-        insertedOrder = fallbackOrder as Record<string, unknown>;
       }
     } else {
       insertedOrder = orderData as Record<string, unknown>;
@@ -3399,9 +4840,39 @@ app.post(
     cachedCatalogSnapshot = null;
 
     const orderId = String(insertedOrder.id ?? '');
-    const providerKey = paymentProvider.toLowerCase();
-    let paymentUrl: string | null = null;
+    saveOrderFallbackMeta(orderId, {
+      customer_name: customerName,
+      phone,
+      delivery_method: deliveryMethod,
+      address,
+      promo_code: promoCode ?? null,
+      discount_uzs: discountUzs,
+      items: verifiedItems,
+      user_uid: verifiedUser.uid,
+      user_email: verifiedUser.email,
+      ...(tgUserId ? { customer_tg_chat_id: tgUserId, customer_tg_user_id: tgUserId } : {}),
+      admin_verifications: initialVerif,
+    });
 
+    const fullOrderRow: OrderRow = mergeOrderWithFallbackCache({
+      ...(insertedOrder as unknown as OrderRow),
+      id: orderId,
+      total_uzs: totalUzs,
+      status: 'pending',
+      payment_provider: providerKey,
+      customer_name: customerName,
+      phone,
+      delivery_method: deliveryMethod,
+      address,
+      promo_code: promoCode ?? null,
+      discount_uzs: discountUzs,
+      items: verifiedItems,
+      user_uid: verifiedUser.uid,
+      user_email: verifiedUser.email,
+      admin_verifications: initialVerif,
+    });
+
+    let paymentUrl: string | null = null;
     if (providerKey === 'payme' && config.paymeMerchantId && orderId) {
       const encoded = Buffer.from(
         `m=${config.paymeMerchantId};ac.order_id=${orderId};a=${Math.round(totalUzs) * 100}`,
@@ -3425,6 +4896,26 @@ app.post(
         `&amount=${Math.round(totalUzs)}`;
     }
 
+    const telegramReceiptUrl = buildTelegramReceiptDeepLink(orderId);
+    const verificationProgress = getOrderVerificationProgress(fullOrderRow);
+
+    // Immediately notify ALL configured admins with complete order details
+    void notifyAdminsNewOrder(fullOrderRow);
+
+    // If created inside Telegram Mini App, auto-bind session & send QR payment prompt directly in bot DM
+    if (tgUserId) {
+      pendingReceiptOrderByUser.set(tgUserId, {
+        orderId,
+        expiresAt: Date.now() + PENDING_RECEIPT_ORDER_TTL_MS,
+      });
+      const tgLang = resolveCustomerLang(tgUserId);
+      void sendTelegramMessage(
+        tgUserId,
+        buildCustomerQrInstructionHtml(fullOrderRow, tgLang),
+        buildCustomerReplyKeyboard(tgLang),
+      );
+    }
+
     res.status(201).json({
       ok: true,
       order: {
@@ -3437,6 +4928,9 @@ app.post(
         discount_uzs: insertedOrder.discount_uzs ?? discountUzs,
         items: insertedOrder.items ?? verifiedItems,
         payment_url: paymentUrl,
+        telegram_receipt_url: telegramReceiptUrl,
+        qr_card_number: config.unifiedQrCardNumber,
+        verification_progress: verificationProgress,
       },
     });
   }),
@@ -3467,7 +4961,16 @@ app.get(
       }
       throw new Error(`Supabase user orders query failed: ${error.message}`);
     }
-    res.status(200).json({ ok: true, orders: data ?? [] });
+    const enriched = ((data ?? []) as OrderRow[]).map((raw) => {
+      const merged = mergeOrderWithFallbackCache(raw);
+      return {
+        ...merged,
+        telegram_receipt_url: buildTelegramReceiptDeepLink(merged.id),
+        qr_card_number: config.unifiedQrCardNumber,
+        verification_progress: getOrderVerificationProgress(merged),
+      };
+    });
+    res.status(200).json({ ok: true, orders: enriched });
   }),
 );
 
@@ -3483,55 +4986,40 @@ app.post(
     }
 
     const orderId = String(req.params.id ?? '').trim();
-    const { data: existing, error: lookupErr } = await supabase
-      .from('orders')
-      .select('*')
-      .eq('id', orderId)
-      .maybeSingle();
-
-    if (lookupErr) {
-      if (lookupErr.code === '22P02') {
-        res.status(404).json({ ok: false, error: 'Order not found' });
-        return;
+    const result = await withOrderLock(orderId, async () => {
+      const existing = await findOrderById(orderId);
+      if (!existing) {
+        return { status: 404 as const, error: 'Order not found' };
       }
-      throw new Error(`Supabase order lookup failed: ${lookupErr.message}`);
-    }
 
-    if (!existing) {
-      res.status(404).json({ ok: false, error: 'Order not found' });
-      return;
-    }
+      if (existing.user_uid && existing.user_uid !== verifiedUser.uid) {
+        return { status: 403 as const, error: 'You cannot cancel another customer order' };
+      }
+      if (existing.status !== 'pending' && existing.status !== 'processing') {
+        return { status: 409 as const, error: 'Only unpaid orders can be cancelled' };
+      }
 
-    const row = existing as OrderRow;
-    if (row.user_uid && row.user_uid !== verifiedUser.uid) {
-      res.status(403).json({ ok: false, error: 'You cannot cancel another customer order' });
-      return;
-    }
-    if (row.status !== 'pending' && row.status !== 'processing') {
-      res.status(409).json({ ok: false, error: 'Only unpaid orders can be cancelled' });
-      return;
-    }
-
-    const { data: updated, error: updateErr } = await supabase
-      .from('orders')
-      .update({
+      const updated = await transitionOrderFlexible(orderId, ['pending', 'processing'], {
         status: 'cancelled',
         payment_cancel_time: Date.now(),
-      })
-      .eq('id', orderId)
-      .in('status', ['pending', 'processing'])
-      .select('*')
-      .maybeSingle();
+      });
 
-    if (updateErr || !updated) {
-      res.status(409).json({ ok: false, error: 'Order could not be cancelled (status changed)' });
+      if (!updated) {
+        return { status: 409 as const, error: 'Order could not be cancelled (status changed)' };
+      }
+
+      await restoreStockForOrderItems(existing.items);
+      cachedCatalogSnapshot = null;
+
+      void notifyAdminsOrderCancelled(updated, 'покупателем в личном кабинете');
+      return { status: 200 as const, order: updated };
+    });
+
+    if (result.status !== 200) {
+      res.status(result.status).json({ ok: false, error: result.error });
       return;
     }
-
-    await restoreStockForOrderItems(row.items);
-    cachedCatalogSnapshot = null;
-
-    res.status(200).json({ ok: true, order: updated });
+    res.status(200).json({ ok: true, order: result.order });
   }),
 );
 
@@ -3618,7 +5106,7 @@ app.post(
   }),
 );
 
-/** Public order payment status check (returns non-sensitive status fields only). */
+/** Public order payment status check (returns sanitized, non-sensitive status fields only). */
 app.get(
   '/api/orders/:id',
   orderLookupLimiter,
@@ -3629,6 +5117,7 @@ app.get(
       res.status(404).json({ ok: false, error: 'Order not found' });
       return;
     }
+    const progress = getOrderVerificationProgress(order);
     res.status(200).json({
       ok: true,
       order: {
@@ -3636,6 +5125,10 @@ app.get(
         status: order.status,
         payment_provider: order.payment_provider,
         total_uzs: order.total_uzs,
+        receipt_submitted: progress.receipt_submitted,
+        verification_progress: progress,
+        telegram_receipt_url: buildTelegramReceiptDeepLink(order.id),
+        qr_card_number: config.unifiedQrCardNumber,
       },
     });
   }),
@@ -3675,7 +5168,16 @@ app.patch(
       patch.status = body.status;
     }
     if (isRecord(body.ageSizes)) {
-      patch.age_sizes = body.ageSizes;
+      const sanitizedSizes: Record<string, number> = {};
+      for (const [rawKey, rawVal] of Object.entries(body.ageSizes)) {
+        const cleanKey = rawKey.trim().slice(0, 32);
+        if (!cleanKey) continue;
+        const numVal = Math.floor(Number(rawVal));
+        sanitizedSizes[cleanKey] = Number.isFinite(numVal) && numVal >= 0 ? numVal : 0;
+      }
+      if (Object.keys(sanitizedSizes).length > 0) {
+        patch.age_sizes = sanitizedSizes;
+      }
     }
     if (typeof body.title === 'string' && body.title.trim() !== '') {
       patch.title = body.title.trim();
@@ -3716,11 +5218,10 @@ app.post(
   asyncHandler(async (req, res) => {
     const productId = String(req.params.id ?? '').trim();
     const body = isRecord(req.body) ? req.body : {};
-    const validSizes = ['8-9y', '10-11y', '12-13y', '14-16y'] as const;
-    const sizeRaw = typeof body.size === 'string' ? body.size : '';
+    const sizeRaw = typeof body.size === 'string' ? body.size.trim().slice(0, 32) : '';
 
-    if (!validSizes.includes(sizeRaw as (typeof validSizes)[number])) {
-      res.status(400).json({ ok: false, error: 'Valid size (8-9y..14-16y) is required' });
+    if (!sizeRaw) {
+      res.status(400).json({ ok: false, error: 'Valid size is required' });
       return;
     }
 
@@ -3755,12 +5256,16 @@ app.post(
       return;
     }
 
-    const currentSizes: Record<string, number> = {
-      '8-9y': Math.max(0, Number((existing.age_sizes as Record<string, unknown> | null)?.['8-9y'] ?? 0) || 0),
-      '10-11y': Math.max(0, Number((existing.age_sizes as Record<string, unknown> | null)?.['10-11y'] ?? 0) || 0),
-      '12-13y': Math.max(0, Number((existing.age_sizes as Record<string, unknown> | null)?.['12-13y'] ?? 0) || 0),
-      '14-16y': Math.max(0, Number((existing.age_sizes as Record<string, unknown> | null)?.['14-16y'] ?? 0) || 0),
-    };
+    const rawSizes =
+      existing.age_sizes && typeof existing.age_sizes === 'object'
+        ? (existing.age_sizes as Record<string, unknown>)
+        : {};
+    const currentSizes: Record<string, number> = {};
+    for (const [k, v] of Object.entries(rawSizes)) {
+      const cleanK = k.trim();
+      if (!cleanK) continue;
+      currentSizes[cleanK] = Math.max(0, Math.floor(Number(v ?? 0) || 0));
+    }
 
     const availableQty = currentSizes[sizeRaw] ?? 0;
     if (availableQty < quantity) {
@@ -3982,11 +5487,18 @@ app.get(
     if (error) {
       throw new Error(`Supabase admin orders query failed: ${error.message}`);
     }
-    res.status(200).json({ ok: true, orders: data ?? [] });
+    const enriched = ((data ?? []) as OrderRow[]).map((raw) => {
+      const merged = mergeOrderWithFallbackCache(raw);
+      return {
+        ...merged,
+        verification_progress: getOrderVerificationProgress(merged),
+      };
+    });
+    res.status(200).json({ ok: true, orders: enriched });
   }),
 );
 
-/** Admin: update order status (restores stock when transitioning to cancelled). */
+/** Admin: update order status (restores stock when transitioning to cancelled and syncs Telegram messages). */
 app.patch(
   '/api/admin/orders/:id',
   requireAdmin,
@@ -4000,36 +5512,68 @@ app.patch(
       return;
     }
 
-    const { data: existing } = await supabase
-      .from('orders')
-      .select('*')
-      .eq('id', orderId)
-      .maybeSingle();
+    const result = await withOrderLock(orderId, async () => {
+      const prev = await findOrderById(orderId);
+      const patch: Record<string, unknown> = { status };
+      if (status === 'paid' && prev?.status !== 'paid') {
+        patch.paid_at = new Date().toISOString();
+        patch.payment_perform_time = Date.now();
+      }
+      if (status === 'cancelled' && prev?.status !== 'cancelled') {
+        patch.payment_cancel_time = Date.now();
+      }
 
-    const { data, error } = await supabase
-      .from('orders')
-      .update({ status })
-      .eq('id', orderId)
-      .select('*')
-      .single();
+      const { data, error } = await supabase
+        .from('orders')
+        .update(patch)
+        .eq('id', orderId)
+        .select('*')
+        .single();
 
-    if (error || !data) {
-      res.status(400).json({ ok: false, error: error?.message ?? 'Order update failed' });
+      if (error || !data) {
+        return { error: error?.message ?? 'Order update failed', order: null as OrderRow | null };
+      }
+
+      const updated = mergeOrderWithFallbackCache(data as OrderRow);
+      if (
+        status === 'cancelled' &&
+        prev &&
+        prev.status !== 'cancelled' &&
+        prev.status !== 'refunded'
+      ) {
+        await restoreStockForOrderItems(prev.items);
+        cachedCatalogSnapshot = null;
+        void notifyAdminsOrderCancelled(updated, 'администратором в веб-панели');
+      } else if (status === 'paid' && prev && prev.status !== 'paid') {
+        const verif = normalizeAdminVerifications(updated.admin_verifications);
+        const shortId = shortOrderId(updated.id);
+        await Promise.allSettled(
+          Object.values(verif.admin_messages).map((ref) =>
+            editTelegramMediaCaptionAndMarkup(
+              ref.chat_id,
+              ref.message_id,
+              `✅ <b>ПОДТВЕРЖДЕНО В ВЕБ-ПАНЕЛИ · Заказ #${escapeHtml(shortId)}</b>`,
+              { inline_keyboard: [] },
+            ),
+          ),
+        );
+      }
+
+      return { error: null, order: updated };
+    });
+
+    if (result.error || !result.order) {
+      res.status(400).json({ ok: false, error: result.error ?? 'Order update failed' });
       return;
     }
 
-    const prev = existing as OrderRow | null;
-    if (
-      status === 'cancelled' &&
-      prev &&
-      prev.status !== 'cancelled' &&
-      prev.status !== 'refunded'
-    ) {
-      await restoreStockForOrderItems(prev.items);
-      cachedCatalogSnapshot = null;
-    }
-
-    res.status(200).json({ ok: true, order: data });
+    res.status(200).json({
+      ok: true,
+      order: {
+        ...result.order,
+        verification_progress: getOrderVerificationProgress(result.order),
+      },
+    });
   }),
 );
 
@@ -4256,6 +5800,10 @@ app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
 
 async function syncTelegramBotSetup(): Promise<void> {
   try {
+    const me = await tgCall<{ username?: string }>('getMe', {});
+    if (me?.username) {
+      resolvedBotUsername = me.username.replace(/^@/, '').trim();
+    }
     await tgCall('setMyCommands', {
       commands: [
         { command: 'start', description: 'Welcome menu & Mini App' },

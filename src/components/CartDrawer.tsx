@@ -1,16 +1,20 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import {
+  Check,
   CheckCircle2,
+  Copy,
   ExternalLink,
   LogIn,
   MapPin,
   Minus,
   Plus,
+  QrCode,
   RefreshCw,
   ShoppingBag,
   Sparkles,
   Trash2,
   X,
+  XCircle,
 } from 'lucide-react';
 import { getLocalizedProductText, TRANSLATIONS, type Language } from '../i18n/translations';
 import type {
@@ -64,7 +68,7 @@ interface CartDrawerProps {
   }) => Promise<Order> | Order;
 }
 
-const PAYMENT_IDS = ['Payme', 'Click', 'Uzum'] as const;
+const DEFAULT_QR_CARD_NUMBER = '8888 0124 6579 5503';
 
 export function CartDrawer({
   lang,
@@ -93,10 +97,11 @@ export function CartDrawer({
   const [phone, setPhone] = useState('+998 ');
   const [deliveryMethod, setDeliveryMethod] = useState<DeliveryMethod>('courier');
   const [address, setAddress] = useState('');
-  const [paymentProvider, setPaymentProvider] = useState<PaymentProvider>('Payme');
+  const paymentProvider: PaymentProvider = 'QR';
   const [confirmedOrder, setConfirmedOrder] = useState<Order | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isCheckingStatus, setIsCheckingStatus] = useState(false);
+  const [copiedField, setCopiedField] = useState<'card' | 'orderId' | null>(null);
   const [isMapPickerOpen, setIsMapPickerOpen] = useState(false);
   const [submitError, setSubmitError] = useState('');
   const [fieldErrors, setFieldErrors] = useState<{
@@ -104,6 +109,16 @@ export function CartDrawer({
     phone?: string;
     address?: string;
   }>({});
+
+  const handleCopyText = (field: 'card' | 'orderId', value: string) => {
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+      void navigator.clipboard.writeText(value).catch(() => {});
+    }
+    setCopiedField(field);
+    setTimeout(() => {
+      setCopiedField((prev) => (prev === field ? null : prev));
+    }, 2000);
+  };
 
   // Pre-fill saved profile contact details when drawer opens or user logs in
   useEffect(() => {
@@ -267,132 +282,248 @@ export function CartDrawer({
 
         {/* Body */}
         {confirmedOrder ? (
-          <div className="flex-1 overflow-y-auto p-6 flex flex-col justify-center space-y-5">
-            <div className="space-y-2 text-center">
-              <CheckCircle2 className="w-11 h-11 text-emerald-600 mx-auto" strokeWidth={1.75} />
-              <h3 className="font-display text-xl font-bold text-zinc-950">
-                {t.cart.confirmedTitle(
-                  confirmedOrder.id.length > 14
-                    ? confirmedOrder.id.slice(0, 8)
-                    : confirmedOrder.id,
-                )}
-              </h3>
-              <p className="text-xs text-zinc-600">
-                {t.cart.confirmedDesc(confirmedOrder.paymentProvider)}
-              </p>
-            </div>
+          (() => {
+            const isPaid = confirmedOrder.status === 'paid' || confirmedOrder.status === 'shipped';
+            const isCancelled =
+              confirmedOrder.status === 'cancelled' || confirmedOrder.status === 'refunded';
+            const isUnpaid = !isPaid && !isCancelled;
+            const vp = confirmedOrder.verificationProgress;
+            const qrCard = confirmedOrder.qrCardNumber || DEFAULT_QR_CARD_NUMBER;
 
-            <div className="border border-zinc-200 rounded-xl p-4 space-y-2.5 text-sm">
-              <div className="flex items-center justify-between gap-2 pb-2 border-b border-zinc-100">
-                <PaymentBrandMark provider={confirmedOrder.paymentProvider} size="md" />
-                <span
-                  className={`text-xs font-semibold ${
-                    confirmedOrder.status === 'paid' ? 'text-emerald-700' : 'text-amber-700'
-                  }`}
-                >
-                  {confirmedOrder.status === 'paid'
-                    ? t.cart.paymentStatusPaid
-                    : t.cart.paymentStatusPending}
-                </span>
-              </div>
-              <div className="flex justify-between gap-2">
-                <span className="text-zinc-500">{t.cart.customer}</span>
-                <span className="font-medium text-zinc-900">{confirmedOrder.customerName}</span>
-              </div>
-              <div className="flex justify-between gap-2">
-                <span className="text-zinc-500">{t.cart.phone}</span>
-                <span className="font-mono text-zinc-900">{confirmedOrder.phone}</span>
-              </div>
-              <div className="flex justify-between gap-2">
-                <span className="text-zinc-500">{t.cart.delivery}</span>
-                {confirmedOrder.deliveryMethod === 'pickup' ? (
-                  <a
-                    href={STORE_GOOGLE_MAPS_URL}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="font-medium text-rose-600 hover:text-rose-700 underline underline-offset-2 text-right inline-flex items-center gap-1"
-                  >
-                    <span>{confirmedOrder.address}</span>
-                    <ExternalLink className="w-3 h-3 shrink-0" />
-                  </a>
-                ) : parsedOrderAddress?.mapsUrl ? (
-                  <div className="text-right space-y-0.5">
-                    <div className="font-medium text-zinc-900">{parsedOrderAddress.displayAddress}</div>
-                    <a
-                      href={parsedOrderAddress.mapsUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1 text-xs font-semibold text-rose-600 hover:text-rose-700"
+            return (
+              <div className="flex-1 overflow-y-auto p-5 sm:p-6 space-y-4">
+                <div className="space-y-1.5 text-center">
+                  {isCancelled ? (
+                    <XCircle className="w-10 h-10 text-rose-600 mx-auto" strokeWidth={1.75} />
+                  ) : (
+                    <CheckCircle2 className="w-10 h-10 text-emerald-600 mx-auto" strokeWidth={1.75} />
+                  )}
+                  <h3 className="font-display text-lg sm:text-xl font-bold text-zinc-950">
+                    {t.cart.confirmedTitle(
+                      confirmedOrder.id.length > 14
+                        ? confirmedOrder.id.slice(0, 8)
+                        : confirmedOrder.id,
+                    )}
+                  </h3>
+                  <p className="text-xs text-zinc-600">
+                    {t.cart.confirmedDesc(
+                      confirmedOrder.paymentProvider === 'QR'
+                        ? t.admin.qrPaymentLabel
+                        : confirmedOrder.paymentProvider,
+                    )}
+                  </p>
+                </div>
+
+                <div className="border border-zinc-200 rounded-xl p-4 space-y-2.5 text-sm">
+                  <div className="flex items-center justify-between gap-2 pb-2 border-b border-zinc-100">
+                    <PaymentBrandMark provider={confirmedOrder.paymentProvider} size="md" />
+                    <span
+                      className={`text-xs font-semibold text-right ${
+                        isPaid
+                          ? 'text-emerald-700'
+                          : isCancelled
+                          ? 'text-rose-600'
+                          : 'text-amber-700'
+                      }`}
                     >
-                      <MapPin className="w-3 h-3" />
-                      <span>{t.mapPicker.openPinnedMap}</span>
-                      <ExternalLink className="w-3 h-3" />
-                    </a>
+                      {isPaid
+                        ? t.cart.paymentStatusPaid
+                        : isCancelled
+                        ? t.cart.paymentStatusCancelled
+                        : vp?.receiptSubmitted
+                        ? t.cart.receiptReviewStatus(vp.approvedCount, vp.requiredCount)
+                        : t.cart.awaitingReceiptStatus}
+                    </span>
                   </div>
-                ) : (
-                  <span className="font-medium text-zinc-900 text-right">{confirmedOrder.address}</span>
+                  <div className="flex justify-between gap-2">
+                    <span className="text-zinc-500">{t.cart.customer}</span>
+                    <span className="font-medium text-zinc-900">{confirmedOrder.customerName}</span>
+                  </div>
+                  <div className="flex justify-between gap-2">
+                    <span className="text-zinc-500">{t.cart.phone}</span>
+                    <span className="font-mono text-zinc-900">{confirmedOrder.phone}</span>
+                  </div>
+                  <div className="flex justify-between gap-2">
+                    <span className="text-zinc-500">{t.cart.delivery}</span>
+                    {confirmedOrder.deliveryMethod === 'pickup' ? (
+                      <a
+                        href={STORE_GOOGLE_MAPS_URL}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="font-medium text-rose-600 hover:text-rose-700 underline underline-offset-2 text-right inline-flex items-center gap-1"
+                      >
+                        <span>{confirmedOrder.address}</span>
+                        <ExternalLink className="w-3 h-3 shrink-0" />
+                      </a>
+                    ) : parsedOrderAddress?.mapsUrl ? (
+                      <div className="text-right space-y-0.5">
+                        <div className="font-medium text-zinc-900">{parsedOrderAddress.displayAddress}</div>
+                        <a
+                          href={parsedOrderAddress.mapsUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 text-xs font-semibold text-rose-600 hover:text-rose-700"
+                        >
+                          <MapPin className="w-3 h-3" />
+                          <span>{t.mapPicker.openPinnedMap}</span>
+                          <ExternalLink className="w-3 h-3" />
+                        </a>
+                      </div>
+                    ) : (
+                      <span className="font-medium text-zinc-900 text-right">{confirmedOrder.address}</span>
+                    )}
+                  </div>
+                  <div className="flex justify-between pt-2 border-t border-zinc-100 font-bold">
+                    <span className="text-zinc-950">{t.cart.total}</span>
+                    <span className="text-rose-600 tabular-nums">
+                      {formatUZS(confirmedOrder.totalUzs, lang)}
+                    </span>
+                  </div>
+                </div>
+
+                {isCancelled && confirmedOrder.rejectionReason && (
+                  <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-800">
+                    {confirmedOrder.rejectionReason}
+                  </div>
                 )}
+
+                {isUnpaid && (
+                  <div className="border border-rose-200 bg-rose-50/30 rounded-2xl p-4 space-y-3.5">
+                    <div className="flex items-start gap-2.5">
+                      <QrCode className="w-5 h-5 text-rose-600 shrink-0 mt-0.5" />
+                      <div className="space-y-0.5">
+                        <div className="text-xs font-bold text-zinc-950">{t.cart.qrScanTitle}</div>
+                        <p className="text-[11px] text-zinc-600 leading-relaxed">
+                          {t.cart.qrScanHint}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="bg-white border border-zinc-200 rounded-xl p-3 flex justify-center">
+                      <img
+                        src="/assets/payment-qr.webp"
+                        alt="Marvarid Girls QR"
+                        loading="eager"
+                        className="w-full max-w-[230px] h-auto rounded-lg object-contain"
+                      />
+                    </div>
+
+                    <div className="space-y-2 text-xs">
+                      <div className="flex items-center justify-between gap-2 bg-white border border-zinc-200 rounded-lg px-3 py-2">
+                        <div className="min-w-0">
+                          <div className="text-[10px] text-zinc-500">{t.cart.qrCardLabel}</div>
+                          <div className="font-mono font-semibold text-zinc-950 truncate">
+                            {qrCard}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleCopyText('card', qrCard.replace(/\s+/g, ''))}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-zinc-200 hover:border-zinc-900 text-[11px] font-semibold text-zinc-800 shrink-0 cursor-pointer"
+                        >
+                          {copiedField === 'card' ? (
+                            <Check className="w-3 h-3 text-emerald-600" />
+                          ) : (
+                            <Copy className="w-3 h-3" />
+                          )}
+                          <span>{copiedField === 'card' ? t.cart.copiedBtn : t.cart.copyBtn}</span>
+                        </button>
+                      </div>
+
+                      <div className="flex items-center justify-between gap-2 bg-white border border-zinc-200 rounded-lg px-3 py-2">
+                        <div className="min-w-0">
+                          <div className="text-[10px] text-zinc-500">{t.cart.qrOrderIdLabel}</div>
+                          <div className="font-mono font-semibold text-zinc-950 truncate">
+                            {confirmedOrder.id}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleCopyText('orderId', confirmedOrder.id)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-zinc-200 hover:border-zinc-900 text-[11px] font-semibold text-zinc-800 shrink-0 cursor-pointer"
+                        >
+                          {copiedField === 'orderId' ? (
+                            <Check className="w-3 h-3 text-emerald-600" />
+                          ) : (
+                            <Copy className="w-3 h-3" />
+                          )}
+                          <span>{copiedField === 'orderId' ? t.cart.copiedBtn : t.cart.copyBtn}</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="space-y-2">
+                      <a
+                        href={
+                          confirmedOrder.telegramReceiptUrl ||
+                          `https://t.me/marvarid_gurlsbot?start=pay_${encodeURIComponent(confirmedOrder.id)}`
+                        }
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="w-full py-3 px-4 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors"
+                      >
+                        <span>{t.cart.sendReceiptTgBtn}</span>
+                        <ExternalLink className="w-4 h-4 shrink-0" />
+                      </a>
+
+                      <a
+                        href="/assets/payment-qr.pdf"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="w-full py-2 px-3 rounded-lg border border-zinc-200 bg-white hover:border-zinc-400 text-zinc-700 text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors"
+                      >
+                        <span>{t.cart.downloadQrPdfBtn}</span>
+                        <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                      </a>
+                    </div>
+                  </div>
+                )}
+
+                {onCheckOrderStatus && isUnpaid && (
+                  <button
+                    type="button"
+                    disabled={isCheckingStatus}
+                    onClick={async () => {
+                      setIsCheckingStatus(true);
+                      try {
+                        const updated = await onCheckOrderStatus(confirmedOrder.id);
+                        setConfirmedOrder((prev) =>
+                          prev
+                            ? {
+                                ...prev,
+                                status: updated.status,
+                                verificationProgress: updated.verificationProgress,
+                                telegramReceiptUrl: updated.telegramReceiptUrl,
+                                qrCardNumber: updated.qrCardNumber,
+                                rejectionReason: updated.rejectionReason,
+                              }
+                            : updated,
+                        );
+                      } catch {
+                        // ignore transient refresh failure
+                      } finally {
+                        setIsCheckingStatus(false);
+                      }
+                    }}
+                    className="w-full py-2.5 rounded-xl border border-zinc-200 hover:border-zinc-900 text-zinc-800 text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-60"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${isCheckingStatus ? 'animate-spin' : ''}`} />
+                    <span>
+                      {isCheckingStatus ? t.cart.checkingStatus : t.cart.checkPaymentStatus}
+                    </span>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={handleCloseDrawer}
+                  className="w-full py-3 rounded-xl bg-zinc-900 hover:bg-zinc-800 text-white text-sm font-semibold transition-colors cursor-pointer"
+                >
+                  {t.cart.continueShopping}
+                </button>
               </div>
-              <div className="flex justify-between pt-2 border-t border-zinc-100 font-bold">
-                <span className="text-zinc-950">{t.cart.total}</span>
-                <span className="text-rose-600 tabular-nums">
-                  {formatUZS(confirmedOrder.totalUzs, lang)}
-                </span>
-              </div>
-            </div>
-
-            {confirmedOrder.status !== 'paid' && confirmedOrder.paymentUrl ? (
-              <a
-                href={confirmedOrder.paymentUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="w-full py-3.5 px-5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors"
-              >
-                <span>{t.cart.openPaymentApp(confirmedOrder.paymentProvider)}</span>
-                <ExternalLink className="w-4 h-4" />
-              </a>
-            ) : (
-              confirmedOrder.status !== 'paid' && (
-                <p className="text-xs text-zinc-600 bg-zinc-50 border border-zinc-200 rounded-xl p-3 text-center">
-                  {t.cart.paymentPendingHint(confirmedOrder.paymentProvider)}
-                </p>
-              )
-            )}
-
-            {onCheckOrderStatus && confirmedOrder.status !== 'paid' && (
-              <button
-                type="button"
-                disabled={isCheckingStatus}
-                onClick={async () => {
-                  setIsCheckingStatus(true);
-                  try {
-                    const updated = await onCheckOrderStatus(confirmedOrder.id);
-                    setConfirmedOrder((prev) =>
-                      prev ? { ...prev, status: updated.status } : updated,
-                    );
-                  } catch {
-                    // ignore transient refresh failure
-                  } finally {
-                    setIsCheckingStatus(false);
-                  }
-                }}
-                className="w-full py-2.5 rounded-xl border border-zinc-200 hover:border-zinc-900 text-zinc-800 text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-60"
-              >
-                <RefreshCw className={`w-3.5 h-3.5 ${isCheckingStatus ? 'animate-spin' : ''}`} />
-                <span>
-                  {isCheckingStatus ? t.cart.checkingStatus : t.cart.checkPaymentStatus}
-                </span>
-              </button>
-            )}
-
-            <button
-              type="button"
-              onClick={handleCloseDrawer}
-              className="w-full py-3 rounded-xl bg-zinc-900 hover:bg-zinc-800 text-white text-sm font-semibold transition-colors cursor-pointer"
-            >
-              {t.cart.continueShopping}
-            </button>
-          </div>
+            );
+          })()
         ) : enrichedItems.length === 0 ? (
           <div className="flex-1 p-8 flex flex-col items-center justify-center text-center space-y-3">
             <ShoppingBag className="w-10 h-10 text-zinc-300" strokeWidth={1.5} />
@@ -758,32 +889,23 @@ export function CartDrawer({
                     )}
                   </div>
 
-                  {/* Payment Options: Payme, Click, Uzum */}
+                  {/* Unified QR Payment Info */}
                   <div className="space-y-2">
                     <span className="block text-xs font-semibold text-zinc-700">
                       {t.cart.paymentMethodLabel}
                     </span>
-                    <div className="grid grid-cols-3 gap-2">
-                      {PAYMENT_IDS.map((provider) => {
-                        const selected = paymentProvider === provider;
-                        return (
-                          <button
-                            key={provider}
-                            type="button"
-                            onClick={() => setPaymentProvider(provider)}
-                            className={`p-2.5 rounded-xl border text-center flex flex-col items-center gap-1 transition-all cursor-pointer ${
-                              selected
-                                ? 'border-rose-600 bg-rose-50/40 ring-1 ring-rose-600'
-                                : 'border-zinc-200 hover:border-zinc-400'
-                            }`}
-                          >
-                            <PaymentBrandMark provider={provider} size="md" />
-                            <div className="text-[10px] sm:text-[11px] leading-tight text-zinc-500">
-                              {t.cart.paymentSubtitles[provider]}
-                            </div>
-                          </button>
-                        );
-                      })}
+                    <div className="p-3.5 rounded-xl border border-rose-200 bg-rose-50/40 flex items-start gap-3">
+                      <div className="w-9 h-9 rounded-lg bg-white border border-rose-200 text-rose-600 flex items-center justify-center shrink-0">
+                        <QrCode className="w-5 h-5" />
+                      </div>
+                      <div className="space-y-0.5">
+                        <div className="text-xs font-bold text-zinc-950">
+                          {t.cart.qrPaymentTitle}
+                        </div>
+                        <p className="text-[11px] text-zinc-600 leading-relaxed">
+                          {t.cart.qrPaymentDesc}
+                        </p>
+                      </div>
                     </div>
                   </div>
                 </div>
@@ -822,7 +944,7 @@ export function CartDrawer({
                   >
                     {isSubmitting
                       ? t.cart.submittingOrder
-                      : t.cart.payWith(formatUZS(totalUzs, lang), paymentProvider)}
+                      : t.cart.placeOrderQr(formatUZS(totalUzs, lang))}
                   </button>
 
                   {onOpenAssistant && (

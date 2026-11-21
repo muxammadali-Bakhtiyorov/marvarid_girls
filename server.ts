@@ -94,11 +94,11 @@ function matchDeterministicPreviewFaq(params: {
     );
   }
 
-  if (/(?:payme|click|uzum|оплат|карт|to'lov|tolov|karta|payment|pay\b)/i.test(q)) {
+  if (/(?:payme|click|uzum|qr|оплат|карт|чек|to'lov|tolov|karta|chek|payment|pay\b|receipt)/i.test(q)) {
     return pick(
-      '💳 Payme, Click va Uzum orqali to‘lov mavjud. To‘lanmagan buyurtmani «Profil» bo‘limida bekor qilish mumkin.',
-      '💳 Принимаем Payme, Click и Uzum. Неоплаченный заказ можно отменить в разделе «Профиль».',
-      '💳 We accept Payme, Click, and Uzum. Unpaid orders can be cancelled in your Profile.',
+      '💳 To‘lov barcha bank va to‘lov ilovalari uchun Yagona QR-kod (karta 8888 0124 6579 5503) orqali amalga oshiriladi. Buyurtmadan so‘ng chekni Telegram botga yuboring!',
+      '💳 Оплата работает по Единому QR-коду (бизнес-карта 8888 0124 6579 5503) через любое банковское или платёжное приложение. После оплаты отправьте чек в Telegram-бот!',
+      '💳 Payment works via our Unified QR Code (business card 8888 0124 6579 5503) in any banking or payment app. After paying, send your receipt to our Telegram bot!',
     );
   }
 

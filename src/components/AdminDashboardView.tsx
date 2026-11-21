@@ -7,6 +7,7 @@ import {
   EyeOff,
   Archive,
   KeyRound,
+  Pencil,
   Plus,
   RefreshCw,
   Search,
@@ -52,6 +53,15 @@ interface AdminDashboardViewProps {
   onSignInGoogle?: () => void;
   onRefreshAdmin?: () => void;
   onUpdateProductStatus: (productId: string, status: ProductStatus) => void;
+  onUpdateProductDetails: (
+    productId: string,
+    patch: {
+      title: string;
+      category: string;
+      priceUzs: number;
+      ageSizes: Record<AgeSizeKey, number>;
+    },
+  ) => Promise<void>;
   onAdjustStock: (productId: string, size: AgeSizeKey, delta: number) => void;
   onAddTelegramDraft: (product: Product) => void;
   onDeleteProduct: (productId: string) => Promise<void> | void;
@@ -90,6 +100,7 @@ export function AdminDashboardView({
   onSignInGoogle,
   onRefreshAdmin,
   onUpdateProductStatus,
+  onUpdateProductDetails,
   onAdjustStock,
   onAddTelegramDraft,
   onDeleteProduct,
@@ -121,6 +132,15 @@ export function AdminDashboardView({
   const [offlineArchiveZero, setOfflineArchiveZero] = useState(true);
   const [offlineError, setOfflineError] = useState('');
   const [isRecordingOffline, setIsRecordingOffline] = useState(false);
+
+  // Edit Product modal state
+  const [editingProduct, setEditingProduct] = useState<Product | null>(null);
+  const [editTitle, setEditTitle] = useState('');
+  const [editCategory, setEditCategory] = useState('Dresses');
+  const [editPrice, setEditPrice] = useState('');
+  const [editSizes, setEditSizes] = useState<Array<{ name: string; qty: number }>>([]);
+  const [editError, setEditError] = useState('');
+  const [isSavingEdit, setIsSavingEdit] = useState(false);
 
   const [adminKeyInput, setAdminKeyInput] = useState('');
   const [showTgForm, setShowTgForm] = useState(false);
@@ -179,8 +199,10 @@ export function AdminDashboardView({
   }, [orders, products]);
 
   const openOfflineSaleModal = (product: Product) => {
+    const prodSizeKeys = Object.keys(product.ageSizes);
+    const candidateKeys = prodSizeKeys.length > 0 ? prodSizeKeys : ALL_SIZE_KEYS;
     const firstInStock =
-      ALL_SIZE_KEYS.find((sz) => (product.ageSizes[sz] ?? 0) > 0) ?? '10-11y';
+      candidateKeys.find((sz) => (product.ageSizes[sz] ?? 0) > 0) ?? candidateKeys[0] ?? '10-11y';
     setOfflineSaleProduct(product);
     setOfflineSize(firstInStock);
     setOfflineQty(1);
@@ -189,6 +211,67 @@ export function AdminDashboardView({
     setOfflineNote('');
     setOfflineArchiveZero(true);
     setOfflineError('');
+  };
+
+  const openEditProductModal = (product: Product) => {
+    const entries = Object.entries(product.ageSizes);
+    const initialSizes =
+      entries.length > 0
+        ? entries.map(([name, qty]) => ({ name, qty: Math.max(0, Math.floor(Number(qty) || 0)) }))
+        : ALL_SIZE_KEYS.map((name) => ({ name, qty: 0 }));
+    setEditingProduct(product);
+    setEditTitle(product.title);
+    setEditCategory(product.category || 'Dresses');
+    setEditPrice(String(product.priceUzs));
+    setEditSizes(initialSizes);
+    setEditError('');
+  };
+
+  const handleSaveEditProduct = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!editingProduct || isSavingEdit) return;
+
+    const cleanTitle = editTitle.trim();
+    if (!cleanTitle) {
+      setEditError(t.admin.titleRequiredError);
+      return;
+    }
+
+    const cleanSizes: Record<string, number> = {};
+    for (const row of editSizes) {
+      const name = row.name.trim().slice(0, 32);
+      if (!name) continue;
+      if (Object.prototype.hasOwnProperty.call(cleanSizes, name)) {
+        setEditError(t.admin.sizeDuplicateError);
+        return;
+      }
+      cleanSizes[name] = Math.max(0, Math.floor(Number(row.qty) || 0));
+    }
+
+    if (Object.keys(cleanSizes).length === 0) {
+      setEditError(t.admin.sizeRequiredError);
+      return;
+    }
+
+    const parsedPrice = Math.round(Number(editPrice));
+    const finalPrice =
+      Number.isFinite(parsedPrice) && parsedPrice > 0 ? parsedPrice : editingProduct.priceUzs;
+
+    setEditError('');
+    setIsSavingEdit(true);
+    try {
+      await onUpdateProductDetails(editingProduct.id, {
+        title: cleanTitle,
+        category: editCategory.trim() || editingProduct.category,
+        priceUzs: finalPrice,
+        ageSizes: cleanSizes,
+      });
+      setEditingProduct(null);
+    } catch (err) {
+      setEditError(err instanceof Error ? err.message : 'Failed to save changes');
+    } finally {
+      setIsSavingEdit(false);
+    }
   };
 
   const handleConfirmOfflineSale = async (e: FormEvent) => {
@@ -715,14 +798,17 @@ export function AdminDashboardView({
                       </div>
 
                       <div className="grid grid-cols-2 gap-2">
-                        {ALL_SIZE_KEYS.map((sz) => {
+                        {(Object.keys(prod.ageSizes).length > 0
+                          ? Object.keys(prod.ageSizes)
+                          : ALL_SIZE_KEYS
+                        ).map((sz) => {
                           const qty = prod.ageSizes[sz] ?? 0;
                           return (
                             <div
                               key={`${prod.id}-${sz}-mobile`}
                               className="flex items-center justify-between border border-zinc-200 rounded-lg px-2.5 py-1.5 bg-zinc-50/70 font-mono text-xs tabular-nums"
                             >
-                              <span className="text-zinc-600 font-medium">{sz}</span>
+                              <span className="text-zinc-600 font-medium truncate mr-1">{sz}</span>
                               <div className="inline-flex items-center gap-1.5">
                                 <button
                                   type="button"
@@ -810,12 +896,20 @@ export function AdminDashboardView({
                           </button>
                         </div>
                       ) : (
-                        <div className="grid grid-cols-2 gap-2">
+                        <div className="grid grid-cols-3 gap-2">
+                          <button
+                            type="button"
+                            onClick={() => openEditProductModal(prod)}
+                            className="py-2 px-2.5 rounded-lg border border-zinc-200 hover:border-zinc-900 hover:bg-zinc-50 text-zinc-800 text-xs font-semibold inline-flex items-center justify-center gap-1 transition-colors cursor-pointer"
+                          >
+                            <Pencil className="w-3.5 h-3.5 shrink-0" />
+                            <span className="truncate">{t.admin.editBtn}</span>
+                          </button>
                           <button
                             type="button"
                             disabled={totalStock <= 0}
                             onClick={() => openOfflineSaleModal(prod)}
-                            className={`py-2 px-3 rounded-lg border text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-all active:scale-[0.98] ${
+                            className={`py-2 px-2.5 rounded-lg border text-xs font-semibold inline-flex items-center justify-center gap-1 transition-all active:scale-[0.98] ${
                               totalStock > 0
                                 ? 'border-emerald-200 bg-emerald-50 hover:bg-emerald-600 hover:text-white text-emerald-700 cursor-pointer'
                                 : 'border-zinc-200 bg-zinc-50 text-zinc-400 cursor-not-allowed'
@@ -827,7 +921,7 @@ export function AdminDashboardView({
                           <button
                             type="button"
                             onClick={() => setConfirmDeleteId(prod.id)}
-                            className="py-2 px-3 rounded-lg border border-zinc-200 hover:border-rose-300 hover:bg-rose-50 hover:text-rose-700 text-zinc-600 text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                            className="py-2 px-2.5 rounded-lg border border-zinc-200 hover:border-rose-300 hover:bg-rose-50 hover:text-rose-700 text-zinc-600 text-xs font-semibold inline-flex items-center justify-center gap-1 transition-colors cursor-pointer"
                           >
                             <Trash2 className="w-3.5 h-3.5 shrink-0" />
                             <span className="truncate">{t.admin.deleteBtn}</span>
@@ -916,7 +1010,10 @@ export function AdminDashboardView({
 
                           <td className="py-3.5 px-4">
                             <div className="flex flex-wrap gap-1.5 min-w-[240px]">
-                              {ALL_SIZE_KEYS.map((sz) => {
+                              {(Object.keys(prod.ageSizes).length > 0
+                                ? Object.keys(prod.ageSizes)
+                                : ALL_SIZE_KEYS
+                              ).map((sz) => {
                                 const qty = prod.ageSizes[sz] ?? 0;
                                 return (
                                   <div
@@ -1015,6 +1112,16 @@ export function AdminDashboardView({
                                 <div className="inline-flex items-center gap-1.5">
                                   <button
                                     type="button"
+                                    onClick={() => openEditProductModal(prod)}
+                                    title={t.admin.editBtn}
+                                    aria-label={`${t.admin.editBtn} ${localized.title}`}
+                                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-zinc-200 hover:border-zinc-900 hover:bg-zinc-50 text-zinc-700 text-[11px] font-semibold transition-colors cursor-pointer"
+                                  >
+                                    <Pencil className="w-3 h-3" />
+                                    <span>{t.admin.editBtn}</span>
+                                  </button>
+                                  <button
+                                    type="button"
                                     disabled={totalStock <= 0}
                                     onClick={() => openOfflineSaleModal(prod)}
                                     title={t.admin.sellOfflineBtn}
@@ -1099,9 +1206,21 @@ export function AdminDashboardView({
                           {formatUZS(order.totalUzs, lang)}
                         </div>
                         <div className="text-[11px] font-semibold text-zinc-700">
-                          {order.paymentProvider}
+                          {order.paymentProvider === 'QR'
+                            ? t.admin.qrPaymentLabel
+                            : order.paymentProvider}
                           {order.promoCode ? ` · ${order.promoCode}` : ''}
                         </div>
+                        {(order.status === 'pending' || order.status === 'processing') && (
+                          <div className="text-[10px] font-semibold text-amber-700 mt-0.5">
+                            {order.verificationProgress?.receiptSubmitted
+                              ? t.admin.receiptBadgeChecking(
+                                  order.verificationProgress.approvedCount,
+                                  order.verificationProgress.requiredCount,
+                                )
+                              : t.admin.receiptBadgeWaiting}
+                          </div>
+                        )}
                       </div>
                     </div>
 
@@ -1287,7 +1406,21 @@ export function AdminDashboardView({
                         </td>
 
                         <td className="py-3.5 px-4 whitespace-nowrap">
-                          <div className="font-semibold text-zinc-900">{order.paymentProvider}</div>
+                          <div className="font-semibold text-zinc-900">
+                            {order.paymentProvider === 'QR'
+                              ? t.admin.qrPaymentLabel
+                              : order.paymentProvider}
+                          </div>
+                          {(order.status === 'pending' || order.status === 'processing') && (
+                            <div className="text-[11px] font-semibold text-amber-700 mt-0.5">
+                              {order.verificationProgress?.receiptSubmitted
+                                ? t.admin.receiptBadgeChecking(
+                                    order.verificationProgress.approvedCount,
+                                    order.verificationProgress.requiredCount,
+                                  )
+                                : t.admin.receiptBadgeWaiting}
+                            </div>
+                          )}
                           {order.promoCode && (
                             <div className="text-emerald-700 font-mono text-[11px]">
                               {order.promoCode}
@@ -1576,7 +1709,10 @@ export function AdminDashboardView({
                 {t.admin.offlineSizeLabel}
               </label>
               <div className="grid grid-cols-4 gap-2">
-                {ALL_SIZE_KEYS.map((sz) => {
+                {(Object.keys(offlineSaleProduct.ageSizes).length > 0
+                  ? Object.keys(offlineSaleProduct.ageSizes)
+                  : ALL_SIZE_KEYS
+                ).map((sz) => {
                   const avail = offlineSaleProduct.ageSizes[sz] ?? 0;
                   const active = offlineSize === sz;
                   return (
@@ -1742,6 +1878,193 @@ export function AdminDashboardView({
                     lang,
                   ),
                 )}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+      {/* Edit Product Modal */}
+      {editingProduct && (
+        <div
+          className="fixed inset-0 z-[70] flex items-center justify-center p-4 bg-zinc-950/55 backdrop-blur-xs mg-backdrop-enter"
+          onClick={() => !isSavingEdit && setEditingProduct(null)}
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="edit-product-title"
+        >
+          <form
+            onSubmit={handleSaveEditProduct}
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white rounded-2xl border border-zinc-200 max-w-lg w-full p-5 sm:p-6 shadow-2xl space-y-4 max-h-[92vh] overflow-y-auto mg-modal-enter"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-start gap-2.5 min-w-0">
+                <div className="p-2 rounded-xl bg-zinc-100 text-zinc-900 border border-zinc-200 shrink-0">
+                  <Pencil className="w-4 h-4" />
+                </div>
+                <div className="min-w-0">
+                  <h2 id="edit-product-title" className="font-display text-lg font-bold text-zinc-950">
+                    {t.admin.editModalTitle}
+                  </h2>
+                  <p className="text-xs text-zinc-500 mt-0.5 leading-snug">
+                    {t.admin.editModalSubtitle}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={isSavingEdit}
+                onClick={() => setEditingProduct(null)}
+                aria-label={t.admin.cancelBtn}
+                className="p-1.5 rounded-lg text-zinc-400 hover:text-zinc-900 hover:bg-zinc-100 cursor-pointer shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="space-y-3">
+              <div>
+                <label
+                  htmlFor="edit-prod-title"
+                  className="block text-xs font-semibold text-zinc-700 mb-1"
+                >
+                  {t.admin.editTitleLabel}
+                </label>
+                <input
+                  id="edit-prod-title"
+                  type="text"
+                  required
+                  value={editTitle}
+                  onChange={(e) => setEditTitle(e.target.value)}
+                  className="w-full px-3 py-2.5 rounded-xl border border-zinc-200 text-sm focus:border-zinc-900 focus:outline-none"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label
+                    htmlFor="edit-prod-category"
+                    className="block text-xs font-semibold text-zinc-700 mb-1"
+                  >
+                    {t.admin.editCategoryLabel}
+                  </label>
+                  <select
+                    id="edit-prod-category"
+                    value={editCategory}
+                    onChange={(e) => setEditCategory(e.target.value)}
+                    className="w-full px-3 py-2.5 rounded-xl border border-zinc-200 bg-white text-sm focus:border-zinc-900 focus:outline-none"
+                  >
+                    {['Dresses', 'Hoodies', 'Denim', 'Sets'].map((cat) => (
+                      <option key={cat} value={cat}>
+                        {categoryLabel(cat)}
+                      </option>
+                    ))}
+                    {!['Dresses', 'Hoodies', 'Denim', 'Sets'].includes(editCategory) && (
+                      <option value={editCategory}>{editCategory}</option>
+                    )}
+                  </select>
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="edit-prod-price"
+                    className="block text-xs font-semibold text-zinc-700 mb-1"
+                  >
+                    {t.admin.editPriceLabel}
+                  </label>
+                  <input
+                    id="edit-prod-price"
+                    type="number"
+                    min={1000}
+                    step={1000}
+                    required
+                    value={editPrice}
+                    onChange={(e) => setEditPrice(e.target.value)}
+                    className="w-full px-3 py-2.5 rounded-xl border border-zinc-200 font-mono text-sm focus:border-zinc-900 focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div className="space-y-2 pt-1">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-zinc-700">
+                    {t.admin.editSizesLabel}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setEditSizes((prev) => [...prev, { name: '', qty: 1 }])}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-zinc-200 hover:border-zinc-900 text-[11px] font-semibold text-zinc-800 cursor-pointer"
+                  >
+                    <Plus className="w-3 h-3" />
+                    <span>{t.admin.addSizeBtn}</span>
+                  </button>
+                </div>
+
+                <div className="space-y-2 max-h-56 overflow-y-auto pr-1">
+                  {editSizes.map((row, idx) => (
+                    <div key={`edit-sz-${idx}`} className="flex items-center gap-2">
+                      <input
+                        type="text"
+                        value={row.name}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setEditSizes((prev) =>
+                            prev.map((item, i) => (i === idx ? { ...item, name: val } : item)),
+                          );
+                        }}
+                        placeholder={t.admin.editSizeNamePlaceholder}
+                        className="flex-1 px-3 py-2 rounded-lg border border-zinc-200 font-mono text-xs focus:border-zinc-900 focus:outline-none"
+                      />
+                      <input
+                        type="number"
+                        min={0}
+                        value={row.qty}
+                        onChange={(e) => {
+                          const val = Math.max(0, Math.floor(Number(e.target.value) || 0));
+                          setEditSizes((prev) =>
+                            prev.map((item, i) => (i === idx ? { ...item, qty: val } : item)),
+                          );
+                        }}
+                        className="w-20 px-2.5 py-2 rounded-lg border border-zinc-200 font-mono text-xs text-center focus:border-zinc-900 focus:outline-none"
+                      />
+                      <button
+                        type="button"
+                        disabled={editSizes.length <= 1}
+                        onClick={() =>
+                          setEditSizes((prev) => prev.filter((_, i) => i !== idx))
+                        }
+                        aria-label={t.admin.deleteBtn}
+                        className="p-2 rounded-lg border border-zinc-200 text-zinc-400 hover:text-rose-600 hover:border-rose-300 disabled:opacity-30 cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            {editError && (
+              <p className="text-xs font-medium text-rose-600 bg-rose-50 border border-rose-200 rounded-lg px-3 py-2">
+                {editError}
+              </p>
+            )}
+
+            <div className="pt-2 border-t border-zinc-100 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                disabled={isSavingEdit}
+                onClick={() => setEditingProduct(null)}
+                className="px-4 py-2.5 rounded-xl border border-zinc-200 text-zinc-700 text-xs font-semibold hover:border-zinc-400 cursor-pointer"
+              >
+                {t.admin.cancelBtn}
+              </button>
+              <button
+                type="submit"
+                disabled={isSavingEdit}
+                className="px-5 py-2.5 rounded-xl bg-zinc-900 hover:bg-rose-600 disabled:opacity-60 text-white text-xs sm:text-sm font-semibold transition-colors cursor-pointer"
+              >
+                {isSavingEdit ? t.admin.savingProductBtn : t.admin.saveProductBtn}
               </button>
             </div>
           </form>

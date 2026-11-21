@@ -48,6 +48,16 @@ interface RawDbOrder {
   promo_code?: string | null;
   discount_uzs?: number | string | null;
   payment_url?: string | null;
+  telegram_receipt_url?: string | null;
+  qr_card_number?: string | null;
+  rejection_reason?: string | null;
+  receipt_submitted?: boolean;
+  verification_progress?: {
+    approved_count?: number;
+    required_count?: number;
+    rejected?: boolean;
+    receipt_submitted?: boolean;
+  } | null;
   items?: unknown;
   created_at?: string | null;
 }
@@ -73,22 +83,32 @@ function formatTimestamp(iso?: string | null): string {
 
 function normalizeAgeSizes(raw?: Record<string, number> | null): Record<AgeSizeKey, number> {
   const source = raw && typeof raw === 'object' ? raw : {};
-  return {
-    '8-9y': Math.max(0, Number(source['8-9y'] ?? 0) || 0),
-    '10-11y': Math.max(0, Number(source['10-11y'] ?? 0) || 0),
-    '12-13y': Math.max(0, Number(source['12-13y'] ?? 0) || 0),
-    '14-16y': Math.max(0, Number(source['14-16y'] ?? 0) || 0),
-  };
+  const result: Record<AgeSizeKey, number> = {};
+  for (const [rawKey, rawVal] of Object.entries(source)) {
+    const cleanKey = rawKey.trim();
+    if (!cleanKey) continue;
+    result[cleanKey] = Math.max(0, Math.floor(Number(rawVal ?? 0) || 0));
+  }
+  if (Object.keys(result).length === 0) {
+    return {
+      '8-9y': 0,
+      '10-11y': 0,
+      '12-13y': 0,
+      '14-16y': 0,
+    };
+  }
+  return result;
 }
 
 function normalizePaymentProvider(raw?: string | null): PaymentProvider {
   const lower = (raw ?? '').toLowerCase();
   if (lower === 'payme') return 'Payme';
+  if (lower === 'click') return 'Click';
   if (lower === 'uzum') return 'Uzum';
   if (lower === 'cash' || lower === 'offline_cash') return 'Cash';
   if (lower === 'card' || lower === 'offline_card') return 'Card';
   if (lower === 'transfer' || lower === 'offline_transfer') return 'Transfer';
-  return 'Click';
+  return 'QR';
 }
 
 function normalizeOrderStatus(raw?: string): OrderStatus {
@@ -144,6 +164,19 @@ export function mapDbOrder(row: RawDbOrder): Order {
       priceUzs: Math.max(0, Number(i.priceUzs ?? 0) || 0),
     }));
 
+  const rawProgress = row.verification_progress;
+  const verificationProgress =
+    rawProgress && typeof rawProgress === 'object'
+      ? {
+          approvedCount: Math.max(0, Number(rawProgress.approved_count ?? 0) || 0),
+          requiredCount: Math.max(0, Number(rawProgress.required_count ?? 0) || 0),
+          rejected: Boolean(rawProgress.rejected),
+          receiptSubmitted: Boolean(
+            rawProgress.receipt_submitted ?? row.receipt_submitted ?? false,
+          ),
+        }
+      : undefined;
+
   return {
     id: String(row.id),
     customerName: row.customer_name ? String(row.customer_name) : 'Покупатель',
@@ -156,6 +189,10 @@ export function mapDbOrder(row: RawDbOrder): Order {
     discountUzs: Math.max(0, Number(row.discount_uzs ?? 0) || 0),
     promoCode: row.promo_code ? String(row.promo_code) : undefined,
     paymentUrl: row.payment_url ? String(row.payment_url) : null,
+    telegramReceiptUrl: row.telegram_receipt_url ? String(row.telegram_receipt_url) : null,
+    qrCardNumber: row.qr_card_number ? String(row.qr_card_number) : null,
+    verificationProgress,
+    rejectionReason: row.rejection_reason ? String(row.rejection_reason) : null,
     createdAt: formatTimestamp(row.created_at),
     items,
   };
@@ -334,7 +371,13 @@ export async function fetchAdminProducts(baseUrl: string, adminKey?: string): Pr
 export async function updateAdminProduct(
   baseUrl: string,
   productId: string,
-  patch: { status?: ProductStatus; ageSizes?: Record<AgeSizeKey, number> },
+  patch: {
+    status?: ProductStatus;
+    ageSizes?: Record<AgeSizeKey, number>;
+    title?: string;
+    category?: string;
+    priceUzs?: number;
+  },
   adminKey?: string,
 ): Promise<Product> {
   const data = await requestJson<{ product: RawDbProduct }>(

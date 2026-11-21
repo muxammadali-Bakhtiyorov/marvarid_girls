@@ -1,15 +1,14 @@
 import { useEffect, useState } from 'react';
-import { ArrowRight, ExternalLink, MapPin, Ruler, Search, Sparkles, Truck, RefreshCw, ShieldCheck, X } from 'lucide-react';
+import { ArrowRight, ExternalLink, MapPin, QrCode, Ruler, Search, Sparkles, Truck, RefreshCw, ShieldCheck, X } from 'lucide-react';
 import { HERO_LOOKBOOK_IMAGE } from '../data/initialStoreData';
 import { getLocalizedProductText, TRANSLATIONS, type Language } from '../i18n/translations';
-import type { AgeSizeKey, CategoryFilter, Product, ProductCategory } from '../types/store';
+import type { AgeSizeKey, CategoryFilter, Product, ProductCategory, StandardAgeSizeKey } from '../types/store';
 import {
   formatUZS,
   normalizeCategoryKey,
   STORE_GOOGLE_MAPS_URL,
   STORE_YANDEX_MAPS_URL,
 } from '../utils/format';
-import { PaymentLogoStrip } from './PaymentBadges';
 import { SafeImage } from './SafeImage';
 
 interface StorefrontViewProps {
@@ -29,7 +28,7 @@ interface StorefrontViewProps {
 }
 
 const CATEGORIES: CategoryFilter[] = ['All', 'Hoodies', 'Dresses', 'Denim', 'Sets', 'Sale'];
-const AGE_KEYS: AgeSizeKey[] = ['8-9y', '10-11y', '12-13y', '14-16y'];
+const AGE_KEYS: StandardAgeSizeKey[] = ['8-9y', '10-11y', '12-13y', '14-16y'];
 
 export function StorefrontView({
   lang,
@@ -471,8 +470,11 @@ export function StorefrontView({
                           {t.catalog.details}
                         </button>
                       </div>
-                      <div className="grid grid-cols-4 gap-1.5">
-                        {AGE_KEYS.map((sizeKey) => {
+                      <div className="flex flex-wrap gap-1.5">
+                        {(Object.keys(product.ageSizes).length > 0
+                          ? Object.keys(product.ageSizes)
+                          : AGE_KEYS
+                        ).map((sizeKey) => {
                           const qty = product.ageSizes[sizeKey] ?? 0;
                           const available = qty > 0;
                           return (
@@ -486,7 +488,7 @@ export function StorefrontView({
                                   ? t.catalog.addTitle(sizeKey, qty)
                                   : t.catalog.outTitle(sizeKey)
                               }
-                              className={`py-2 px-1 rounded-lg text-[11px] sm:text-xs font-mono font-medium whitespace-nowrap transition-all duration-150 ${
+                              className={`flex-1 min-w-[calc(25%-0.375rem)] py-2 px-1.5 rounded-lg text-[11px] sm:text-xs font-mono font-medium whitespace-nowrap transition-all duration-150 ${
                                 available
                                   ? 'bg-zinc-100 text-zinc-900 hover:bg-rose-600 hover:text-white active:scale-95 cursor-pointer'
                                   : 'bg-zinc-50 text-zinc-300 line-through cursor-not-allowed'
@@ -550,17 +552,17 @@ export function StorefrontView({
                 {t.promises.swapDesc}
               </p>
             </div>
-            <div className="space-y-2.5">
-              <ShieldCheck className="w-5 h-5 text-rose-600" strokeWidth={1.75} />
+            <div className="space-y-2">
+              <div className="flex items-center gap-2 text-rose-600">
+                <QrCode className="w-5 h-5" strokeWidth={1.75} />
+                <ShieldCheck className="w-4 h-4 text-emerald-600" strokeWidth={1.75} />
+              </div>
               <h3 className="font-display text-base font-bold text-zinc-950">
                 {t.promises.payTitle}
               </h3>
               <p className="text-sm text-zinc-600 leading-relaxed">
                 {t.promises.payDesc}
               </p>
-              <div className="pt-0.5">
-                <PaymentLogoStrip size="sm" />
-              </div>
             </div>
           </div>
         </div>

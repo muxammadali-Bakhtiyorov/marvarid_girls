@@ -65,10 +65,12 @@ export function ProductDetailView({
 
   useEffect(() => {
     setActiveImageIdx(0);
-    const firstAvailable = AGE_SIZE_SPECS.find((s) => (product.ageSizes[s.key] ?? 0) > 0);
-    if (firstAvailable) {
-      setSelectedSize(firstAvailable.key);
-    }
+    const sizeKeys = Object.keys(product.ageSizes);
+    const firstAvailable =
+      sizeKeys.find((k) => (product.ageSizes[k] ?? 0) > 0) ??
+      sizeKeys[0] ??
+      '10-11y';
+    setSelectedSize(firstAvailable);
     for (const imgUrl of product.images.slice(1, 5)) {
       if (!imgUrl) continue;
       const pre = new Image();
@@ -203,15 +205,19 @@ export function ProductDetailView({
               </div>
 
               <div className="grid grid-cols-2 gap-2.5">
-                {AGE_SIZE_SPECS.map((spec) => {
-                  const qty = product.ageSizes[spec.key] ?? 0;
-                  const isSelected = selectedSize === spec.key;
+                {(Object.keys(product.ageSizes).length > 0
+                  ? Object.keys(product.ageSizes)
+                  : AGE_SIZE_SPECS.map((s) => s.key)
+                ).map((sizeKey) => {
+                  const spec = AGE_SIZE_SPECS.find((s) => s.key === sizeKey);
+                  const qty = product.ageSizes[sizeKey] ?? 0;
+                  const isSelected = selectedSize === sizeKey;
                   const available = qty > 0;
                   return (
                     <button
-                      key={spec.key}
+                      key={sizeKey}
                       type="button"
-                      onClick={() => setSelectedSize(spec.key)}
+                      onClick={() => setSelectedSize(sizeKey)}
                       className={`p-3.5 rounded-xl border text-left transition-all duration-150 active:scale-[0.98] cursor-pointer ${
                         isSelected
                           ? 'border-rose-600 bg-rose-50/50 ring-1 ring-rose-600'
@@ -222,14 +228,16 @@ export function ProductDetailView({
                     >
                       <div className="flex items-center justify-between gap-2">
                         <span className="font-mono text-sm font-bold text-zinc-950">
-                          {spec.key}
+                          {sizeKey}
                         </span>
-                        <span className="text-xs text-zinc-500 tabular-nums">
-                          {spec.heightCm}
-                        </span>
+                        {spec && (
+                          <span className="text-xs text-zinc-500 tabular-nums">
+                            {spec.heightCm}
+                          </span>
+                        )}
                       </div>
                       <div className="text-xs text-zinc-600 mt-0.5">
-                        {t.ageLabels[spec.key]}
+                        {spec ? t.ageLabels[spec.key] : `${qty} шт.`}
                       </div>
                     </button>
                   );

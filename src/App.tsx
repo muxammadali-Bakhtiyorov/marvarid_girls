@@ -785,6 +785,7 @@ export default function App() {
       discountUzs: payload.discountUzs,
       promoCode: payload.promoCode,
       createdAt: timestamp,
+      qrCardNumber: '8888 0124 6579 5503',
       items: orderItems,
     };
 
@@ -896,6 +897,54 @@ export default function App() {
         showToast(t.toasts.syncError(err instanceof Error ? err.message : 'Stock update failed'), 'error');
       }
     }
+  };
+
+  const handleUpdateProductDetails = async (
+    productId: string,
+    patch: {
+      title: string;
+      category: string;
+      priceUzs: number;
+      ageSizes: Record<AgeSizeKey, number>;
+    },
+  ) => {
+    const previous = products.find((p) => p.id === productId);
+    if (!previous) return;
+
+    const optimistic: Product = {
+      ...previous,
+      title: patch.title,
+      category: patch.category,
+      priceUzs: patch.priceUzs,
+      ageSizes: patch.ageSizes,
+    };
+    setProducts((prev) => prev.map((p) => (p.id === productId ? optimistic : p)));
+
+    if (apiBaseUrl !== null) {
+      try {
+        const updated = await updateAdminProduct(
+          apiBaseUrl,
+          productId,
+          {
+            title: patch.title,
+            category: patch.category,
+            priceUzs: patch.priceUzs,
+            ageSizes: patch.ageSizes,
+          },
+          adminKey,
+        );
+        setProducts((prev) => prev.map((p) => (p.id === productId ? updated : p)));
+      } catch (err) {
+        setProducts((prev) => prev.map((p) => (p.id === productId ? previous : p)));
+        showToast(
+          t.toasts.syncError(err instanceof Error ? err.message : 'Product update failed'),
+          'error',
+        );
+        throw err;
+      }
+    }
+
+    showToast(t.toasts.productUpdated(patch.title));
   };
 
   const handleAddTelegramDraft = (product: Product) => {
@@ -1221,6 +1270,7 @@ export default function App() {
               onUpdateProductStatus={(id, status) => {
                 void handleUpdateProductStatus(id, status);
               }}
+              onUpdateProductDetails={handleUpdateProductDetails}
               onAdjustStock={(id, size, delta) => {
                 void handleAdjustStock(id, size, delta);
               }}
@@ -1281,12 +1331,19 @@ export default function App() {
               apiBaseUrl !== null
                 ? async (orderId: string) => {
                     const updated = await fetchOrderStatusApi(apiBaseUrl, orderId);
-                    setOrders((prev) =>
-                      prev.map((o) => (o.id === orderId ? { ...o, status: updated.status } : o)),
-                    );
-                    setMyOrders((prev) =>
-                      prev.map((o) => (o.id === orderId ? { ...o, status: updated.status } : o)),
-                    );
+                    const mergeStatusFields = (o: Order): Order =>
+                      o.id === orderId
+                        ? {
+                            ...o,
+                            status: updated.status,
+                            verificationProgress: updated.verificationProgress,
+                            telegramReceiptUrl: updated.telegramReceiptUrl,
+                            qrCardNumber: updated.qrCardNumber,
+                            rejectionReason: updated.rejectionReason,
+                          }
+                        : o;
+                    setOrders((prev) => prev.map(mergeStatusFields));
+                    setMyOrders((prev) => prev.map(mergeStatusFields));
                     return updated;
                   }
                 : undefined

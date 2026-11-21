@@ -2752,11 +2752,26 @@ async function handleTelegramUpdate(update: TgUpdate): Promise<void> {
   // --- Text messages & Q&A replies (Owner) -----------------------------------
   if (!message.photo || message.photo.length === 0) {
     const text = message.text ?? '';
+    if (text.startsWith('/miniapp')) {
+      const activeUrl = config.miniAppUrl || 'не задан (MINI_APP_URL)';
+      await sendTelegramMessage(
+        chatId,
+        `🛍 <b>Настройка Mini App (кнопка «Открыть» в списке чатов)</b>\n\n` +
+          `Текущий URL кнопки «Shop» внутри бота:\n<code>${escapeHtml(activeUrl)}</code>\n\n` +
+          `Чтобы заработала кнопка <b>«Открыть»</b> прямо из списка чатов (на главном экране Telegram), укажите этот же URL в <b>@BotFather</b>:\n` +
+          `1. Откройте @BotFather → <code>/mybots</code> → <code>@${escapeHtml(resolvedBotUsername || 'marvarid_gurlsbot')}</code>\n` +
+          `2. <b>Bot Settings → Configure Mini App</b> (или <b>Edit Main Mini App</b>)\n` +
+          `3. Вставьте точный адрес: <code>${escapeHtml(activeUrl)}</code>`,
+      );
+      return;
+    }
     if (text.startsWith('/start') || text.startsWith('/help')) {
       pendingSessions.delete(chatId);
       await sendTelegramMessage(
         chatId,
-        `👋 <b>Бот магазина Marvarid Girls (Владелец)</b>\n\n${CAPTION_FORMAT_HELP}\n\n<i>Чтобы посмотреть бота глазами клиента или проверить оплату по QR, отправьте /customer</i>`,
+        `👋 <b>Бот магазина Marvarid Girls (Владелец)</b>\n\n${CAPTION_FORMAT_HELP}\n\n` +
+          `• <code>/miniapp</code> — проверить URL для кнопки «Открыть» в @BotFather\n` +
+          `• <code>/customer</code> — посмотреть бота глазами клиента или проверить оплату по QR`,
         { remove_keyboard: true },
       );
       return;
@@ -4310,7 +4325,7 @@ app.use((req: Request, res: Response, next: NextFunction) => {
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, DELETE, OPTIONS');
   res.setHeader(
     'Access-Control-Allow-Headers',
-    'Content-Type, Authorization, x-admin-key, X-Telegram-Init-Data',
+    'Content-Type, Authorization, x-admin-key, X-Telegram-Init-Data, X-Telegram-Google-Link',
   );
   if (req.method === 'OPTIONS') {
     res.status(204).end();
@@ -4364,6 +4379,103 @@ interface VerifiedUser {
   email: string | null;
   emailVerified: boolean;
   provider: 'google' | 'telegram';
+  googleLinked?: boolean;
+  googleUid?: string;
+}
+
+interface TgGoogleLinkPayload {
+  tgUid: string;
+  googleUid: string;
+  email: string;
+  displayName: string;
+  photoURL?: string;
+  iat: number;
+  exp: number;
+}
+
+interface TgGoogleLinkSession {
+  tgUid: string;
+  tgUserId: number;
+  expiresAt: number;
+  completed?: {
+    linkToken: string;
+    googleUid: string;
+    email: string;
+    displayName: string;
+    photoURL?: string;
+  };
+}
+
+const TG_GOOGLE_LINK_TTL_SEC = 30 * 24 * 60 * 60;
+const tgGoogleLinkSessions = new Map<string, TgGoogleLinkSession>();
+const verifiedTgGoogleLinksByTgUid = new Map<
+  string,
+  {
+    googleUid: string;
+    email: string;
+    displayName: string;
+    photoURL?: string;
+    linkToken: string;
+    expiresAt: number;
+  }
+>();
+
+function getTgGoogleLinkSecret(): Buffer {
+  return crypto
+    .createHmac('sha256', 'marvarid-tg-google-link-key-v1')
+    .update(config.telegramBotToken)
+    .digest();
+}
+
+function signTgGoogleLinkToken(payload: TgGoogleLinkPayload): string {
+  const encoded = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+  const sig = crypto
+    .createHmac('sha256', getTgGoogleLinkSecret())
+    .update(encoded)
+    .digest('base64url');
+  return `${encoded}.${sig}`;
+}
+
+function verifyTgGoogleLinkToken(token: string, expectedTgUid: string): TgGoogleLinkPayload | null {
+  try {
+    const parts = token.split('.');
+    if (parts.length !== 2) return null;
+    const [encoded, sig] = parts;
+    if (!encoded || !sig) return null;
+    const expectedSig = crypto
+      .createHmac('sha256', getTgGoogleLinkSecret())
+      .update(encoded)
+      .digest('base64url');
+    if (!safeEqual(sig, expectedSig)) return null;
+    const parsed = JSON.parse(
+      Buffer.from(encoded, 'base64url').toString('utf8'),
+    ) as Partial<TgGoogleLinkPayload>;
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (
+      !parsed ||
+      typeof parsed.tgUid !== 'string' ||
+      parsed.tgUid !== expectedTgUid ||
+      typeof parsed.googleUid !== 'string' ||
+      !parsed.googleUid ||
+      typeof parsed.email !== 'string' ||
+      !parsed.email.includes('@') ||
+      typeof parsed.exp !== 'number' ||
+      parsed.exp <= nowSec
+    ) {
+      return null;
+    }
+    return {
+      tgUid: parsed.tgUid,
+      googleUid: parsed.googleUid,
+      email: parsed.email,
+      displayName: typeof parsed.displayName === 'string' ? parsed.displayName : 'Customer',
+      ...(typeof parsed.photoURL === 'string' ? { photoURL: parsed.photoURL } : {}),
+      iat: Number(parsed.iat ?? nowSec),
+      exp: parsed.exp,
+    };
+  } catch {
+    return null;
+  }
 }
 
 let googleCertsCache: { certs: Record<string, string>; expiresAt: number } | null = null;
@@ -4501,7 +4613,27 @@ async function extractVerifiedUser(req: Request): Promise<VerifiedUser | null> {
   const tgInitData = req.header('x-telegram-init-data') ?? '';
   if (tgInitData.trim() !== '') {
     const tgUser = verifyTelegramWebAppInitData(tgInitData.trim());
-    if (tgUser) return tgUser;
+    if (tgUser) {
+      const linkHeader = (req.header('x-telegram-google-link') ?? '').trim();
+      const verifiedLink = linkHeader
+        ? verifyTgGoogleLinkToken(linkHeader, tgUser.uid)
+        : null;
+      if (verifiedLink) {
+        tgUser.googleLinked = true;
+        tgUser.googleUid = verifiedLink.googleUid;
+        tgUser.email = verifiedLink.email;
+        tgUser.emailVerified = true;
+      } else {
+        const memLink = verifiedTgGoogleLinksByTgUid.get(tgUser.uid);
+        if (memLink && memLink.expiresAt > Date.now()) {
+          tgUser.googleLinked = true;
+          tgUser.googleUid = memLink.googleUid;
+          tgUser.email = memLink.email;
+          tgUser.emailVerified = true;
+        }
+      }
+      return tgUser;
+    }
   }
   return null;
 }
@@ -4629,31 +4761,44 @@ app.post(
       return;
     }
 
-    if (verifiedUser.provider === 'google' && (!verifiedUser.email || !verifiedUser.emailVerified)) {
-      res.status(403).json({
+    const hasVerifiedGoogle =
+      verifiedUser.emailVerified &&
+      Boolean(verifiedUser.email) &&
+      (verifiedUser.provider === 'google' || verifiedUser.googleLinked === true);
+
+    if (!hasVerifiedGoogle) {
+      res.status(401).json({
         ok: false,
-        error: 'Требуется подтверждённый Google-аккаунт с действующим email.',
+        error:
+          'Для оформления заказа подтвердите Google-аккаунт (защита от ботов действует и на сайте, и в Telegram).',
       });
       return;
     }
 
-    // Per-account anti-bot cooldown & burst limit
+    const rateKeys = [verifiedUser.uid];
+    if (verifiedUser.googleUid && verifiedUser.googleUid !== verifiedUser.uid) {
+      rateKeys.push(`g:${verifiedUser.googleUid}`);
+    }
+
+    // Per-account anti-bot cooldown & burst limit (covers both Telegram UID and linked Google UID)
     const nowMs = Date.now();
-    const acctEntry = orderAccountHits.get(verifiedUser.uid);
-    if (acctEntry && nowMs <= acctEntry.resetAt) {
-      if (nowMs - acctEntry.lastOrderAt < ORDER_ACCOUNT_COOLDOWN_MS) {
-        res.status(429).json({
-          ok: false,
-          error: 'Пожалуйста, подождите 10–15 секунд перед оформлением следующего заказа.',
-        });
-        return;
-      }
-      if (acctEntry.count >= ORDER_ACCOUNT_MAX_PER_WINDOW) {
-        res.status(429).json({
-          ok: false,
-          error: 'Превышен лимит заказов за 10 минут. Попробуйте чуть позже.',
-        });
-        return;
+    for (const rk of rateKeys) {
+      const acctEntry = orderAccountHits.get(rk);
+      if (acctEntry && nowMs <= acctEntry.resetAt) {
+        if (nowMs - acctEntry.lastOrderAt < ORDER_ACCOUNT_COOLDOWN_MS) {
+          res.status(429).json({
+            ok: false,
+            error: 'Пожалуйста, подождите 10–15 секунд перед оформлением следующего заказа.',
+          });
+          return;
+        }
+        if (acctEntry.count >= ORDER_ACCOUNT_MAX_PER_WINDOW) {
+          res.status(429).json({
+            ok: false,
+            error: 'Превышен лимит заказов за 10 минут. Попробуйте чуть позже.',
+          });
+          return;
+        }
       }
     }
 
@@ -4706,8 +4851,8 @@ app.post(
       return;
     }
 
-    // Anti-bot cap: prevent accumulating unpaid orders to drain inventory
-    const { count: activeUnpaidCount, error: activeCountErr } = await supabase
+    // Anti-bot cap: prevent accumulating unpaid orders to drain inventory (per user_uid and per verified Google email)
+    const { count: activeUnpaidByUid, error: activeCountErr } = await supabase
       .from('orders')
       .select('id', { count: 'exact', head: true })
       .eq('user_uid', verifiedUser.uid)
@@ -4715,8 +4860,8 @@ app.post(
 
     if (
       !activeCountErr &&
-      typeof activeUnpaidCount === 'number' &&
-      activeUnpaidCount >= MAX_ACTIVE_UNPAID_ORDERS_PER_USER
+      typeof activeUnpaidByUid === 'number' &&
+      activeUnpaidByUid >= MAX_ACTIVE_UNPAID_ORDERS_PER_USER
     ) {
       res.status(429).json({
         ok: false,
@@ -4724,6 +4869,27 @@ app.post(
           'У вас уже есть 3 неоплаченных заказа. Оплатите или отмените один из них в профиле перед новым заказом.',
       });
       return;
+    }
+
+    if (verifiedUser.email) {
+      const { count: activeUnpaidByEmail, error: activeEmailErr } = await supabase
+        .from('orders')
+        .select('id', { count: 'exact', head: true })
+        .eq('user_email', verifiedUser.email)
+        .in('status', ['pending', 'processing']);
+
+      if (
+        !activeEmailErr &&
+        typeof activeUnpaidByEmail === 'number' &&
+        activeUnpaidByEmail >= MAX_ACTIVE_UNPAID_ORDERS_PER_USER
+      ) {
+        res.status(429).json({
+          ok: false,
+          error:
+            'На этот Google-аккаунт уже оформлено 3 неоплаченных заказа. Оплатите или отмените один из них.',
+        });
+        return;
+      }
     }
 
     const productIds = [...new Set(requestedItems.map((i) => i.productId))];
@@ -4781,15 +4947,18 @@ app.post(
 
     // Record validated order attempt in per-account anti-bot tracker
     if (orderAccountHits.size > 5000) orderAccountHits.clear();
-    if (!acctEntry || nowMs > acctEntry.resetAt) {
-      orderAccountHits.set(verifiedUser.uid, {
-        count: 1,
-        resetAt: nowMs + ORDER_ACCOUNT_WINDOW_MS,
-        lastOrderAt: nowMs,
-      });
-    } else {
-      acctEntry.count += 1;
-      acctEntry.lastOrderAt = nowMs;
+    for (const rk of rateKeys) {
+      const prevEntry = orderAccountHits.get(rk);
+      if (!prevEntry || nowMs > prevEntry.resetAt) {
+        orderAccountHits.set(rk, {
+          count: 1,
+          resetAt: nowMs + ORDER_ACCOUNT_WINDOW_MS,
+          lastOrderAt: nowMs,
+        });
+      } else {
+        prevEntry.count += 1;
+        prevEntry.lastOrderAt = nowMs;
+      }
     }
 
     // Promo calculation
@@ -5106,6 +5275,189 @@ app.post(
       return;
     }
     res.status(200).json({ ok: true, order: result.order });
+  }),
+);
+
+/** Telegram Mini App Google Auth: start a one-time external browser link session. */
+app.post(
+  '/api/auth/tg-link-start',
+  orderLookupLimiter,
+  asyncHandler(async (req, res) => {
+    const tgInitData = (req.header('x-telegram-init-data') ?? '').trim();
+    const tgUser = tgInitData ? verifyTelegramWebAppInitData(tgInitData) : null;
+    if (!tgUser) {
+      res.status(401).json({ ok: false, error: 'Valid Telegram Mini App session required' });
+      return;
+    }
+
+    const now = Date.now();
+    if (tgGoogleLinkSessions.size > 2000) {
+      for (const [k, s] of tgGoogleLinkSessions.entries()) {
+        if (s.expiresAt <= now) tgGoogleLinkSessions.delete(k);
+      }
+      if (tgGoogleLinkSessions.size > 2000) tgGoogleLinkSessions.clear();
+    }
+
+    const code = crypto.randomBytes(24).toString('base64url');
+    const expiresInSec = 600;
+    tgGoogleLinkSessions.set(code, {
+      tgUid: tgUser.uid,
+      tgUserId: Number(tgUser.uid.slice(3)) || 0,
+      expiresAt: now + expiresInSec * 1000,
+    });
+
+    res.status(200).json({ ok: true, code, expiresInSec });
+  }),
+);
+
+/** External browser: complete Google sign-in and bind verified Google account to Telegram session. */
+app.post(
+  '/api/auth/tg-link-complete',
+  orderLookupLimiter,
+  asyncHandler(async (req, res) => {
+    const authHeader = req.header('authorization') ?? '';
+    const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    const fbUser = token ? await verifyFirebaseIdToken(token) : null;
+    if (!fbUser || !fbUser.email || !fbUser.emailVerified) {
+      res.status(401).json({
+        ok: false,
+        error: 'Please sign in with a verified Google account first.',
+      });
+      return;
+    }
+
+    const body = isRecord(req.body) ? req.body : {};
+    const code = typeof body.code === 'string' ? body.code.trim() : '';
+    if (!code) {
+      res.status(400).json({ ok: false, error: 'Missing linking code' });
+      return;
+    }
+
+    const session = tgGoogleLinkSessions.get(code);
+    if (!session) {
+      res.status(404).json({ ok: false, error: 'Verification link not found or expired' });
+      return;
+    }
+    if (Date.now() > session.expiresAt) {
+      tgGoogleLinkSessions.delete(code);
+      res.status(410).json({ ok: false, error: 'Verification link expired. Request a new one.' });
+      return;
+    }
+
+    const rawDisplayName =
+      typeof body.displayName === 'string' && body.displayName.trim()
+        ? body.displayName.trim().slice(0, 120)
+        : fbUser.email.split('@')[0] || 'Customer';
+    const rawPhotoUrl =
+      typeof body.photoURL === 'string' && body.photoURL.startsWith('https://')
+        ? body.photoURL.trim().slice(0, 500)
+        : undefined;
+
+    const nowSec = Math.floor(Date.now() / 1000);
+    const linkToken = signTgGoogleLinkToken({
+      tgUid: session.tgUid,
+      googleUid: fbUser.uid,
+      email: fbUser.email,
+      displayName: rawDisplayName,
+      ...(rawPhotoUrl ? { photoURL: rawPhotoUrl } : {}),
+      iat: nowSec,
+      exp: nowSec + TG_GOOGLE_LINK_TTL_SEC,
+    });
+
+    session.completed = {
+      linkToken,
+      googleUid: fbUser.uid,
+      email: fbUser.email,
+      displayName: rawDisplayName,
+      ...(rawPhotoUrl ? { photoURL: rawPhotoUrl } : {}),
+    };
+
+    if (verifiedTgGoogleLinksByTgUid.size > 10_000) verifiedTgGoogleLinksByTgUid.clear();
+    verifiedTgGoogleLinksByTgUid.set(session.tgUid, {
+      ...session.completed,
+      expiresAt: Date.now() + TG_GOOGLE_LINK_TTL_SEC * 1000,
+    });
+
+    res.status(200).json({
+      ok: true,
+      email: fbUser.email,
+      displayName: rawDisplayName,
+      ...(rawPhotoUrl ? { photoURL: rawPhotoUrl } : {}),
+    });
+  }),
+);
+
+/** Telegram Mini App: poll/check whether Google account linking is completed. */
+app.get(
+  '/api/auth/tg-link-status',
+  orderLookupLimiter,
+  asyncHandler(async (req, res) => {
+    const tgInitData = (req.header('x-telegram-init-data') ?? '').trim();
+    const tgUser = tgInitData ? verifyTelegramWebAppInitData(tgInitData) : null;
+    if (!tgUser) {
+      res.status(401).json({ ok: false, error: 'Valid Telegram Mini App session required' });
+      return;
+    }
+
+    const code = typeof req.query.code === 'string' ? req.query.code.trim() : '';
+    if (code) {
+      const session = tgGoogleLinkSessions.get(code);
+      if (session && session.tgUid === tgUser.uid && session.completed) {
+        res.status(200).json({
+          ok: true,
+          linked: true,
+          ...session.completed,
+        });
+        return;
+      }
+    }
+
+    const linkHeader = (req.header('x-telegram-google-link') ?? '').trim();
+    const verifiedHeader = linkHeader ? verifyTgGoogleLinkToken(linkHeader, tgUser.uid) : null;
+    if (verifiedHeader) {
+      res.status(200).json({
+        ok: true,
+        linked: true,
+        linkToken: linkHeader,
+        googleUid: verifiedHeader.googleUid,
+        email: verifiedHeader.email,
+        displayName: verifiedHeader.displayName,
+        ...(verifiedHeader.photoURL ? { photoURL: verifiedHeader.photoURL } : {}),
+      });
+      return;
+    }
+
+    const memLink = verifiedTgGoogleLinksByTgUid.get(tgUser.uid);
+    if (memLink && memLink.expiresAt > Date.now()) {
+      res.status(200).json({
+        ok: true,
+        linked: true,
+        linkToken: memLink.linkToken,
+        googleUid: memLink.googleUid,
+        email: memLink.email,
+        displayName: memLink.displayName,
+        ...(memLink.photoURL ? { photoURL: memLink.photoURL } : {}),
+      });
+      return;
+    }
+
+    res.status(200).json({ ok: true, linked: false });
+  }),
+);
+
+/** Telegram Mini App: unlink verified Google account from current Telegram session. */
+app.post(
+  '/api/auth/tg-link-unlink',
+  orderLookupLimiter,
+  asyncHandler(async (req, res) => {
+    const tgInitData = (req.header('x-telegram-init-data') ?? '').trim();
+    const tgUser = tgInitData ? verifyTelegramWebAppInitData(tgInitData) : null;
+    if (!tgUser) {
+      res.status(401).json({ ok: false, error: 'Valid Telegram Mini App session required' });
+      return;
+    }
+    verifiedTgGoogleLinksByTgUid.delete(tgUser.uid);
+    res.status(200).json({ ok: true });
   }),
 );
 

@@ -18,6 +18,33 @@ export const CONFIGURED_API_URL = (import.meta.env.VITE_API_URL ?? '')
   .trim()
   .replace(/\/+$/, '');
 
+const TG_GOOGLE_LINK_STORAGE_KEY = 'marvarid_tg_google_link_v1';
+let cachedTgGoogleLinkToken: string | null = null;
+
+export function getStoredTgGoogleLinkToken(): string | null {
+  if (cachedTgGoogleLinkToken) return cachedTgGoogleLinkToken;
+  try {
+    const val = window.localStorage.getItem(TG_GOOGLE_LINK_STORAGE_KEY);
+    cachedTgGoogleLinkToken = val && val.trim() ? val.trim() : null;
+    return cachedTgGoogleLinkToken;
+  } catch {
+    return null;
+  }
+}
+
+export function setStoredTgGoogleLinkToken(token: string | null): void {
+  cachedTgGoogleLinkToken = token && token.trim() ? token.trim() : null;
+  try {
+    if (cachedTgGoogleLinkToken) {
+      window.localStorage.setItem(TG_GOOGLE_LINK_STORAGE_KEY, cachedTgGoogleLinkToken);
+    } else {
+      window.localStorage.removeItem(TG_GOOGLE_LINK_STORAGE_KEY);
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
 export class AdminAuthError extends Error {
   constructor(message = 'Unauthorized: invalid admin key') {
     super(message);
@@ -227,6 +254,10 @@ async function requestJson<T>(
   const tgInitData = getTelegramInitData();
   if (tgInitData && !headers['X-Telegram-Init-Data']) {
     headers['X-Telegram-Init-Data'] = tgInitData;
+    const linkToken = getStoredTgGoogleLinkToken();
+    if (linkToken && !headers['X-Telegram-Google-Link']) {
+      headers['X-Telegram-Google-Link'] = linkToken;
+    }
   }
 
   if (!headers['Authorization']) {
@@ -533,4 +564,57 @@ export async function toggleAdminPromo(
     adminKey,
   );
   return mapDbPromo(data.promo);
+}
+
+export async function startTelegramGoogleLinkApi(
+  baseUrl: string,
+): Promise<{ code: string; expiresInSec: number }> {
+  const data = await requestJson<{ code: string; expiresInSec: number }>(
+    baseUrl,
+    '/api/auth/tg-link-start',
+    { method: 'POST' },
+  );
+  return { code: data.code, expiresInSec: data.expiresInSec };
+}
+
+export async function getTelegramGoogleLinkStatusApi(
+  baseUrl: string,
+  code?: string,
+): Promise<{
+  linked: boolean;
+  linkToken?: string;
+  email?: string;
+  googleUid?: string;
+  displayName?: string;
+  photoURL?: string;
+}> {
+  const qs = code ? `?code=${encodeURIComponent(code)}` : '';
+  return requestJson<{
+    linked: boolean;
+    linkToken?: string;
+    email?: string;
+    googleUid?: string;
+    displayName?: string;
+    photoURL?: string;
+  }>(baseUrl, `/api/auth/tg-link-status${qs}`);
+}
+
+export async function completeTelegramGoogleLinkApi(
+  baseUrl: string,
+  payload: { code: string; displayName?: string; photoURL?: string },
+): Promise<{ email: string; displayName: string; photoURL?: string }> {
+  return requestJson<{ email: string; displayName: string; photoURL?: string }>(
+    baseUrl,
+    '/api/auth/tg-link-complete',
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+export async function unlinkTelegramGoogleApi(baseUrl: string): Promise<void> {
+  await requestJson<{ ok: boolean }>(baseUrl, '/api/auth/tg-link-unlink', {
+    method: 'POST',
+  });
 }

@@ -31,6 +31,8 @@ export interface AuthUserProfile {
   phone: string;
   defaultAddress: string;
   provider: 'google' | 'telegram';
+  googleLinked?: boolean;
+  googleUid?: string;
   isAdmin: boolean;
 }
 

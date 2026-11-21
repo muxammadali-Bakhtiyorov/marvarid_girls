@@ -348,6 +348,20 @@ export interface TranslationBundle {
     verifiedAccountBadge: string;
     signInRequiredOrder: string;
     popupBlockedHint: string;
+    tgWaitingTitle: string;
+    tgWaitingDesc: string;
+    tgOpenBrowserFallback: string;
+    tgGoogleRequiredTitle: string;
+    tgGoogleRequiredDesc: string;
+    tgAuthScreenTitle: string;
+    tgAuthScreenDesc: string;
+    tgAuthConfirmAs: (email: string) => string;
+    tgAuthSwitchAccount: string;
+    tgAuthSuccessTitle: string;
+    tgAuthSuccessDesc: string;
+    tgAuthExpired: string;
+    tgLinkedToast: string;
+    unlinkGoogle: string;
     signInFailed: string;
     adminRestrictedTitle: string;
     adminRestrictedDesc: string;
@@ -773,6 +787,23 @@ export const TRANSLATIONS: Record<Language, TranslationBundle> = {
       verifiedAccountBadge: 'Подтверждённый Google-аккаунт',
       signInRequiredOrder: 'Для оформления заказа войдите через Google-аккаунт.',
       popupBlockedHint: 'Браузер заблокировал всплывающее окно — перенаправляем на вход Google...',
+      tgWaitingTitle: 'Ожидаем подтверждение в браузере…',
+      tgWaitingDesc:
+        'Войдите в свой Google-аккаунт в открывшемся окне браузера и вернитесь сюда — заказ разблокируется автоматически.',
+      tgOpenBrowserFallback: 'Открыть окно входа Google',
+      tgGoogleRequiredTitle: 'Требуется вход через Google',
+      tgGoogleRequiredDesc:
+        'Для защиты от ботов даже в Telegram Mini App нужно один раз подтвердить Google-аккаунт. Окно входа откроется в браузере.',
+      tgAuthScreenTitle: 'Подтверждение Google-аккаунта для Telegram',
+      tgAuthScreenDesc:
+        'Войдите через Google, чтобы оформить заказ в магазине Marvarid Girls в Telegram. Это одноразовая защита от ботов.',
+      tgAuthConfirmAs: (email) => `Подтвердить как ${email}`,
+      tgAuthSwitchAccount: 'Выбрать другой Google-аккаунт',
+      tgAuthSuccessTitle: 'Google-аккаунт подтверждён!',
+      tgAuthSuccessDesc: 'Теперь вернитесь в Telegram Mini App — оформление заказа сразу откроется.',
+      tgAuthExpired: 'Ссылка устарела. Вернитесь в Telegram и нажмите «Войти через Google» ещё раз.',
+      tgLinkedToast: 'Google-аккаунт успешно привязан к Telegram!',
+      unlinkGoogle: 'Отвязать Google',
       signInFailed: 'Не удалось выполнить вход через Google. Попробуйте ещё раз.',
       adminRestrictedTitle: 'Доступ ограничен',
       adminRestrictedDesc:
@@ -1274,6 +1305,23 @@ export const TRANSLATIONS: Record<Language, TranslationBundle> = {
       verifiedAccountBadge: 'Tasdiqlangan Google hisobi',
       signInRequiredOrder: 'Buyurtma berish uchun Google akkauntingiz bilan kiring.',
       popupBlockedHint: 'Brauzer oynani blokladi — Google kirish sahifasiga yo‘naltirilmoqda...',
+      tgWaitingTitle: 'Brauzerdagi tasdiqlash kutilmoqda…',
+      tgWaitingDesc:
+        'Ochilgan brauzerda Google akkauntingizga kiring va Telegramga qayting — buyurtma berish avtomatik ochiladi.',
+      tgOpenBrowserFallback: 'Google kirish oynasini ochish',
+      tgGoogleRequiredTitle: 'Google orqali tasdiqlash kerak',
+      tgGoogleRequiredDesc:
+        'Botlardan himoyalanish uchun Telegram Mini App ichida ham Google akkauntni bir marta tasdiqlash lozim.',
+      tgAuthScreenTitle: 'Telegram uchun Google akkauntni tasdiqlash',
+      tgAuthScreenDesc:
+        'Marvarid Girls Telegram do‘konida buyurtma berish uchun Google orqali kiring. Bu bir martalik botlardan himoya.',
+      tgAuthConfirmAs: (email) => `${email} sifatida tasdiqlash`,
+      tgAuthSwitchAccount: 'Boshqa Google akkauntni tanlash',
+      tgAuthSuccessTitle: 'Google akkaunt tasdiqlandi!',
+      tgAuthSuccessDesc: 'Endi Telegram Mini App’ga qayting — buyurtma berish darhol ochiladi.',
+      tgAuthExpired: 'Havola muddati tugagan. Telegramga qaytib, qaytadan urinib ko‘ring.',
+      tgLinkedToast: 'Google akkaunti Telegramga muvaffaqiyatli ulandi!',
+      unlinkGoogle: 'Googleni uzish',
       signInFailed: 'Google orqali kirib bo‘lmadi. Qaytadan urinib ko‘ring.',
       adminRestrictedTitle: 'Kirish cheklangan',
       adminRestrictedDesc:
@@ -1775,6 +1823,23 @@ export const TRANSLATIONS: Record<Language, TranslationBundle> = {
       verifiedAccountBadge: 'Verified Google Account',
       signInRequiredOrder: 'Please sign in with your Google account to place an order.',
       popupBlockedHint: 'Popup was blocked — redirecting to Google sign-in...',
+      tgWaitingTitle: 'Waiting for browser confirmation…',
+      tgWaitingDesc:
+        'Sign in with Google in the browser tab that opened, then switch back to Telegram — checkout unlocks automatically.',
+      tgOpenBrowserFallback: 'Open Google Sign-In Page',
+      tgGoogleRequiredTitle: 'Google Verification Required',
+      tgGoogleRequiredDesc:
+        'To block bots, please verify your Google account once before ordering inside Telegram Mini App.',
+      tgAuthScreenTitle: 'Verify Google Account for Telegram',
+      tgAuthScreenDesc:
+        'Sign in with Google to unlock checkout inside the Marvarid Girls Telegram Mini App.',
+      tgAuthConfirmAs: (email) => `Continue as ${email}`,
+      tgAuthSwitchAccount: 'Use another Google account',
+      tgAuthSuccessTitle: 'Google Account Verified!',
+      tgAuthSuccessDesc: 'Return to the Telegram Mini App now — your checkout is ready.',
+      tgAuthExpired: 'Verification link expired. Go back to Telegram and tap Continue with Google again.',
+      tgLinkedToast: 'Google account linked to Telegram!',
+      unlinkGoogle: 'Unlink Google',
       signInFailed: 'Google sign-in could not be completed. Please try again.',
       adminRestrictedTitle: 'Admin Access Required',
       adminRestrictedDesc:

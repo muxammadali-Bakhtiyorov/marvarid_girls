@@ -25,8 +25,10 @@ interface ProfileViewProps {
   orders: Order[];
   isLoadingOrders?: boolean;
   isSigningIn?: boolean;
+  pendingTgAuthUrl?: string | null;
   onSignInGoogle: () => Promise<void> | void;
   onSignOut: () => Promise<void> | void;
+  onUnlinkTelegramGoogle?: () => Promise<void> | void;
   onSaveContact: (contact: {
     displayName: string;
     phone: string;
@@ -74,8 +76,10 @@ export function ProfileView({
   orders,
   isLoadingOrders = false,
   isSigningIn = false,
+  pendingTgAuthUrl = null,
   onSignInGoogle,
   onSignOut,
+  onUnlinkTelegramGoogle,
   onSaveContact,
   onCancelOrder,
   onRefreshOrders,
@@ -193,6 +197,15 @@ export function ProfileView({
                 <span className="truncate">
                   {user.provider === 'telegram' ? t.auth.telegramConnected : user.email}
                 </span>
+                {user.provider === 'telegram' && user.googleLinked && user.email && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span className="text-emerald-700 font-medium inline-flex items-center gap-1 truncate">
+                      <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+                      {user.email}
+                    </span>
+                  </>
+                )}
                 {user.isAdmin && (
                   <>
                     <span aria-hidden="true">·</span>
@@ -214,6 +227,39 @@ export function ProfileView({
                 <span>{t.nav.admin}</span>
               </button>
             )}
+            {user.provider === 'telegram' && !user.googleLinked && (
+              pendingTgAuthUrl ? (
+                <a
+                  href={pendingTgAuthUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="px-4 py-2 min-h-[40px] rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold inline-flex items-center gap-1.5"
+                >
+                  <ExternalLink className="w-4 h-4" />
+                  <span>{t.auth.tgOpenBrowserFallback}</span>
+                </a>
+              ) : (
+                <button
+                  type="button"
+                  disabled={isSigningIn}
+                  onClick={() => void onSignInGoogle()}
+                  className="px-4 py-2 min-h-[40px] rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-60 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                >
+                  <ShieldCheck className="w-4 h-4" />
+                  <span>{isSigningIn ? t.auth.signingIn : t.auth.continueWithGoogle}</span>
+                </button>
+              )
+            )}
+            {user.provider === 'telegram' && user.googleLinked && onUnlinkTelegramGoogle && (
+              <button
+                type="button"
+                onClick={() => void onUnlinkTelegramGoogle()}
+                className="px-4 py-2 min-h-[40px] rounded-xl border border-zinc-200 hover:border-rose-300 hover:bg-rose-50 text-xs font-semibold text-zinc-700 hover:text-rose-700 inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+              >
+                <LogOut className="w-4 h-4" />
+                <span>{t.auth.unlinkGoogle}</span>
+              </button>
+            )}
             {user.provider === 'google' && (
               <button
                 type="button"
@@ -226,6 +272,22 @@ export function ProfileView({
             )}
           </div>
         </div>
+
+        {user.provider === 'telegram' && !user.googleLinked && (
+          <div className="bg-amber-50 border border-amber-200 rounded-2xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="space-y-1">
+              <div className="text-sm font-bold text-amber-950 flex items-center gap-1.5">
+                <ShieldCheck className="w-4 h-4 text-rose-600 shrink-0" />
+                <span>
+                  {pendingTgAuthUrl ? t.auth.tgWaitingTitle : t.auth.tgGoogleRequiredTitle}
+                </span>
+              </div>
+              <p className="text-xs text-amber-900 leading-relaxed">
+                {pendingTgAuthUrl ? t.auth.tgWaitingDesc : t.auth.tgGoogleRequiredDesc}
+              </p>
+            </div>
+          </div>
+        )}
 
         {/* Two-column layout: Saved Details + Orders Tracker */}
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">

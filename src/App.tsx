@@ -59,6 +59,7 @@ import {
   CONFIGURED_API_URL,
   cancelMyOrderApi,
   cleanupAdminProducts,
+  completeTelegramGoogleLinkApi,
   createAdminPromo,
   createOrderApi,
   deleteAdminProduct,
@@ -69,9 +70,14 @@ import {
   fetchMyOrdersApi,
   fetchOrderStatusApi,
   fetchPublishedProducts,
+  getStoredTgGoogleLinkToken,
+  getTelegramGoogleLinkStatusApi,
   probeSameOriginProducts,
   sellOfflineAdminProduct,
+  setStoredTgGoogleLinkToken,
+  startTelegramGoogleLinkApi,
   toggleAdminPromo,
+  unlinkTelegramGoogleApi,
   updateAdminOrderStatus,
   updateAdminProduct,
 } from './utils/api';
@@ -79,8 +85,12 @@ import { formatUZS, getTotalStock, normalizeCategoryKey } from './utils/format';
 import {
   getTelegramStartParam,
   getTelegramUser,
+  getTelegramWebApp,
   initTelegramWebApp,
   isTelegramMiniApp,
+  openTelegramExternalLink,
+  readTgCloudStorage,
+  writeTgCloudStorage,
 } from './utils/telegram';
 
 interface ToastState {
@@ -92,6 +102,13 @@ const LANG_STORAGE_KEY = 'marvarid_lang';
 const ADMIN_KEY_STORAGE_KEY = 'marvarid_admin_key';
 const CONTACT_CACHE_KEY = 'marvarid_user_contact';
 const PRODUCTS_CACHE_KEY = 'marvarid_cached_products_v1';
+const TG_LINK_CLOUD_KEY = 'marvarid_tg_google_link_v1';
+
+function getInitialTgAuthCode(): string | null {
+  if (typeof window === 'undefined') return null;
+  const code = new URLSearchParams(window.location.search).get('tg_auth');
+  return code && code.trim() ? code.trim() : null;
+}
 
 function getCachedLiveProducts(): Product[] {
   try {
@@ -198,10 +215,15 @@ export default function App() {
     getInitialDeepLinkProductId,
   );
 
-  // Auth state (Firebase Google Auth or Telegram Mini App verified session)
+  // Auth state (Firebase Google Auth or Telegram Mini App verified + Google-linked session)
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
   const [userProfile, setUserProfile] = useState<AuthUserProfile | null>(null);
   const [isSigningIn, setIsSigningIn] = useState(false);
+  const [pendingTgAuth, setPendingTgAuth] = useState<{ code: string; url: string } | null>(null);
+  const [tgAuthCode] = useState<string | null>(getInitialTgAuthCode);
+  const [tgAuthCompleted, setTgAuthCompleted] = useState(false);
+  const [tgAuthError, setTgAuthError] = useState('');
+  const [isCompletingTgAuth, setIsCompletingTgAuth] = useState(false);
 
   // Filters
   const [selectedCategory, setSelectedCategory] = useState<CategoryFilter>('All');
@@ -326,15 +348,18 @@ export default function App() {
           if (tgUser) {
             const cached = getCachedContact();
             const fullName = [tgUser.first_name, tgUser.last_name].filter(Boolean).join(' ').trim();
-            setUserProfile({
+            setUserProfile((prev) => ({
               uid: `tg:${tgUser.id}`,
               displayName: cached.displayName || fullName || tgUser.username || 'Telegram Customer',
-              email: '',
+              email: prev?.provider === 'telegram' && prev.googleLinked ? prev.email : '',
+              photoURL: prev?.provider === 'telegram' && prev.googleLinked ? prev.photoURL : undefined,
               phone: cached.phone || '',
               defaultAddress: cached.defaultAddress || '',
               isAdmin: false,
               provider: 'telegram',
-            });
+              googleLinked: prev?.provider === 'telegram' ? prev.googleLinked : false,
+              googleUid: prev?.provider === 'telegram' ? prev.googleUid : undefined,
+            }));
             return;
           }
         }
@@ -363,6 +388,106 @@ export default function App() {
 
     return () => unsubscribe();
   }, []);
+
+  // Restore saved Telegram-Google verification link when inside Telegram Mini App
+  useEffect(() => {
+    if (!isTelegramMiniApp() || apiBaseUrl === null) return;
+    let cancelled = false;
+
+    async function hydrateTelegramGoogleLink() {
+      if (!getStoredTgGoogleLinkToken()) {
+        const cloudToken = await readTgCloudStorage(TG_LINK_CLOUD_KEY);
+        if (cloudToken && !cancelled) {
+          setStoredTgGoogleLinkToken(cloudToken);
+        }
+      }
+      try {
+        const status = await getTelegramGoogleLinkStatusApi(apiBaseUrl ?? '');
+        if (cancelled || !status.linked || !status.email) return;
+        if (status.linkToken) {
+          setStoredTgGoogleLinkToken(status.linkToken);
+          void writeTgCloudStorage(TG_LINK_CLOUD_KEY, status.linkToken);
+        }
+        setUserProfile((prev) =>
+          prev
+            ? {
+                ...prev,
+                email: status.email ?? prev.email,
+                googleLinked: true,
+                googleUid: status.googleUid ?? prev.googleUid,
+                photoURL: status.photoURL ?? prev.photoURL,
+              }
+            : prev,
+        );
+      } catch {
+        // ignore initial status check error
+      }
+    }
+
+    void hydrateTelegramGoogleLink();
+    return () => {
+      cancelled = true;
+    };
+  }, [apiBaseUrl]);
+
+  // Poll backend while waiting for Telegram Mini App user to finish Google sign-in in browser
+  useEffect(() => {
+    if (!pendingTgAuth || apiBaseUrl === null) return;
+    let cancelled = false;
+    const activeAuth = pendingTgAuth;
+    const targetApiBase = apiBaseUrl;
+
+    const checkLinked = async () => {
+      try {
+        const status = await getTelegramGoogleLinkStatusApi(targetApiBase, activeAuth.code);
+        if (cancelled || !status.linked || !status.email) return;
+        if (status.linkToken) {
+          setStoredTgGoogleLinkToken(status.linkToken);
+          void writeTgCloudStorage(TG_LINK_CLOUD_KEY, status.linkToken);
+        }
+        setUserProfile((prev) =>
+          prev
+            ? {
+                ...prev,
+                email: status.email ?? prev.email,
+                googleLinked: true,
+                googleUid: status.googleUid ?? prev.googleUid,
+                photoURL: status.photoURL ?? prev.photoURL,
+              }
+            : prev,
+        );
+        setPendingTgAuth(null);
+        showToast(TRANSLATIONS[lang].auth.tgLinkedToast);
+      } catch {
+        // keep polling silently
+      }
+    };
+
+    void checkLinked();
+    const interval = window.setInterval(() => void checkLinked(), 2000);
+    const onFocusOrVisible = () => {
+      if (document.visibilityState === 'visible') {
+        void checkLinked();
+      }
+    };
+    window.addEventListener('focus', onFocusOrVisible);
+    document.addEventListener('visibilitychange', onFocusOrVisible);
+    const wa = getTelegramWebApp();
+    wa?.onEvent?.('activated', onFocusOrVisible);
+
+    const expiryTimer = window.setTimeout(() => {
+      if (!cancelled) setPendingTgAuth(null);
+    }, 5 * 60 * 1000);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(interval);
+      window.clearTimeout(expiryTimer);
+      window.removeEventListener('focus', onFocusOrVisible);
+      document.removeEventListener('visibilitychange', onFocusOrVisible);
+      wa?.offEvent?.('activated', onFocusOrVisible);
+    };
+  }, [pendingTgAuth, apiBaseUrl, lang, showToast]);
 
   // Load initial catalog from Render/Supabase (explicit VITE_API_URL or same-origin Render host)
   useEffect(() => {
@@ -500,6 +625,17 @@ export default function App() {
     if (isSigningIn) return;
     setIsSigningIn(true);
     try {
+      if (isTelegramMiniApp()) {
+        if (apiBaseUrl === null) {
+          showToast(t.auth.signInFailed, 'error');
+          return;
+        }
+        const { code } = await startTelegramGoogleLinkApi(apiBaseUrl);
+        const authUrl = `${window.location.origin}/?tg_auth=${encodeURIComponent(code)}`;
+        setPendingTgAuth({ code, url: authUrl });
+        openTelegramExternalLink(authUrl);
+        return;
+      }
       await signInWithGoogle();
     } catch (err) {
       const code =
@@ -517,6 +653,60 @@ export default function App() {
       showToast(t.auth.signInFailed, 'error');
     } finally {
       setIsSigningIn(false);
+    }
+  };
+
+  const handleUnlinkTelegramGoogle = async () => {
+    try {
+      if (apiBaseUrl !== null) {
+        await unlinkTelegramGoogleApi(apiBaseUrl);
+      }
+    } catch {
+      // still clear local credentials
+    }
+    setStoredTgGoogleLinkToken(null);
+    void writeTgCloudStorage(TG_LINK_CLOUD_KEY, '');
+    setPendingTgAuth(null);
+    setUserProfile((prev) =>
+      prev && prev.provider === 'telegram'
+        ? { ...prev, email: '', googleLinked: false, googleUid: undefined }
+        : prev,
+    );
+  };
+
+  const handleCompleteExternalTgAuth = async (switchAccount = false) => {
+    if (!tgAuthCode || isCompletingTgAuth) return;
+    setIsCompletingTgAuth(true);
+    setTgAuthError('');
+    try {
+      let activeUser = auth.currentUser ?? firebaseUser;
+      if (switchAccount || !activeUser || !activeUser.emailVerified) {
+        activeUser = await signInWithGoogle();
+      }
+      if (!activeUser) return;
+      const base = apiBaseUrl ?? CONFIGURED_API_URL;
+      await completeTelegramGoogleLinkApi(base, {
+        code: tgAuthCode,
+        displayName: activeUser.displayName ?? undefined,
+        photoURL: activeUser.photoURL ?? undefined,
+      });
+      setTgAuthCompleted(true);
+    } catch (err) {
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code?: unknown }).code)
+          : '';
+      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+        return;
+      }
+      const msg = err instanceof Error ? err.message : '';
+      setTgAuthError(
+        msg.toLowerCase().includes('expired') || msg.includes('404') || msg.includes('410')
+          ? t.auth.tgAuthExpired
+          : msg || t.auth.signInFailed,
+      );
+    } finally {
+      setIsCompletingTgAuth(false);
     }
   };
 
@@ -732,7 +922,12 @@ export default function App() {
     discountUzs: number;
     totalUzs: number;
   }): Promise<Order> => {
-    if (!userProfile || (!isTelegramMiniApp() && userProfile.provider !== 'google')) {
+    const isGoogleVerified = Boolean(
+      userProfile &&
+        userProfile.email &&
+        (userProfile.provider === 'google' || userProfile.googleLinked),
+    );
+    if (!isGoogleVerified) {
       showToast(t.auth.signInRequiredOrder, 'error');
       throw new Error(t.auth.signInRequiredOrder);
     }
@@ -1195,6 +1390,78 @@ export default function App() {
 
   const demoNeedsAdminAuth = apiBaseUrl === null && !userProfile?.isAdmin && adminKey.trim() === '';
 
+  if (tgAuthCode) {
+    return (
+      <div className="min-h-screen bg-zinc-50 text-zinc-900 flex flex-col items-center justify-center px-4 py-10">
+        <div className="max-w-md w-full bg-white border border-zinc-200 rounded-2xl p-6 sm:p-8 shadow-xs space-y-5 text-center">
+          <div className="text-xs font-semibold uppercase tracking-widest text-rose-600">
+            Marvarid Girls
+          </div>
+          {tgAuthCompleted ? (
+            <>
+              <div className="w-14 h-14 rounded-full bg-emerald-50 text-emerald-600 flex items-center justify-center mx-auto">
+                <CheckCircle2 className="w-8 h-8" />
+              </div>
+              <div className="space-y-2">
+                <h1 className="font-display text-2xl font-extrabold text-zinc-950">
+                  {t.auth.tgAuthSuccessTitle}
+                </h1>
+                <p className="text-sm text-zinc-600 leading-relaxed">{t.auth.tgAuthSuccessDesc}</p>
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="space-y-2">
+                <h1 className="font-display text-2xl font-extrabold text-zinc-950">
+                  {t.auth.tgAuthScreenTitle}
+                </h1>
+                <p className="text-sm text-zinc-600 leading-relaxed">{t.auth.tgAuthScreenDesc}</p>
+              </div>
+
+              {tgAuthError && (
+                <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-700">
+                  {tgAuthError}
+                </div>
+              )}
+
+              {firebaseUser?.email && firebaseUser.emailVerified ? (
+                <div className="space-y-2.5">
+                  <button
+                    type="button"
+                    disabled={isCompletingTgAuth}
+                    onClick={() => void handleCompleteExternalTgAuth(false)}
+                    className="w-full py-3 px-5 min-h-[46px] rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-60 text-white text-sm font-semibold transition-colors cursor-pointer"
+                  >
+                    {isCompletingTgAuth
+                      ? t.auth.signingIn
+                      : t.auth.tgAuthConfirmAs(firebaseUser.email)}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isCompletingTgAuth}
+                    onClick={() => void handleCompleteExternalTgAuth(true)}
+                    className="w-full py-2.5 px-4 rounded-xl border border-zinc-200 hover:border-zinc-900 text-xs font-semibold text-zinc-700 transition-colors cursor-pointer"
+                  >
+                    {t.auth.tgAuthSwitchAccount}
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  disabled={isCompletingTgAuth}
+                  onClick={() => void handleCompleteExternalTgAuth(true)}
+                  className="w-full py-3 px-5 min-h-[46px] rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-60 text-white text-sm font-semibold transition-colors cursor-pointer"
+                >
+                  {isCompletingTgAuth ? t.auth.signingIn : t.auth.continueWithGoogle}
+                </button>
+              )}
+            </>
+          )}
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="min-h-screen flex flex-col bg-white text-zinc-900">
       <Navbar
@@ -1254,8 +1521,10 @@ export default function App() {
               orders={myOrders}
               isLoadingOrders={isLoadingMyOrders}
               isSigningIn={isSigningIn}
+              pendingTgAuthUrl={pendingTgAuth?.url ?? null}
               onSignInGoogle={handleSignInGoogle}
               onSignOut={handleSignOut}
+              onUnlinkTelegramGoogle={handleUnlinkTelegramGoogle}
               onSaveContact={handleSaveContact}
               onCancelOrder={handleCancelMyOrder}
               onRefreshOrders={refreshMyOrders}
@@ -1334,6 +1603,7 @@ export default function App() {
             promos={promos}
             user={userProfile}
             isSigningIn={isSigningIn}
+            pendingTgAuthUrl={pendingTgAuth?.url ?? null}
             onSignInGoogle={handleSignInGoogle}
             onSaveContact={handleSaveContact}
             onOpenAssistant={() => {

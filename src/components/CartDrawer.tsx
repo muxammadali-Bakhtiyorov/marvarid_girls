@@ -46,6 +46,7 @@ interface CartDrawerProps {
   promos: PromoCode[];
   user: AuthUserProfile | null;
   isSigningIn?: boolean;
+  pendingTgAuthUrl?: string | null;
   onSignInGoogle: () => void;
   onSaveContact?: (contact: {
     displayName: string;
@@ -79,6 +80,7 @@ export function CartDrawer({
   promos,
   user,
   isSigningIn = false,
+  pendingTgAuthUrl = null,
   onSignInGoogle,
   onSaveContact,
   onOpenAssistant,
@@ -169,9 +171,14 @@ export function CartDrawer({
     }
   };
 
+  const isGoogleVerified = Boolean(
+    user && user.email && (user.provider === 'google' || user.googleLinked),
+  );
+  const isTelegramUnlinked = Boolean(user && user.provider === 'telegram' && !isGoogleVerified);
+
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    if (enrichedItems.length === 0 || isSubmitting || !user) return;
+    if (enrichedItems.length === 0 || isSubmitting || !isGoogleVerified || !user) return;
 
     const cleanName = customerName.trim();
     const cleanPhone = phone.trim();
@@ -659,32 +666,60 @@ export function CartDrawer({
               {promoError && <p className="text-xs text-rose-600">{promoError}</p>}
             </div>
 
-            {/* Fast Checkout Details OR Login Gate */}
-            {!user ? (
+            {/* Fast Checkout Details OR Google Anti-Bot Verification Gate */}
+            {!isGoogleVerified ? (
               <div className="space-y-4 pt-4 border-t border-zinc-200">
                 <div className="p-4 rounded-xl bg-zinc-50 border border-zinc-200 space-y-3">
                   <div className="space-y-1.5">
                     <div className="flex items-center gap-2">
                       <ShieldCheck className="w-4 h-4 text-rose-600 shrink-0" />
                       <h3 className="font-display text-base font-bold text-zinc-950">
-                        {t.cart.signInToCheckoutTitle}
+                        {isTelegramUnlinked
+                          ? t.auth.tgGoogleRequiredTitle
+                          : t.cart.signInToCheckoutTitle}
                       </h3>
                     </div>
                     <p className="text-xs text-zinc-600 leading-relaxed">
-                      {t.cart.signInToCheckoutDesc}
+                      {isTelegramUnlinked
+                        ? t.auth.tgGoogleRequiredDesc
+                        : t.cart.signInToCheckoutDesc}
                     </p>
                   </div>
-                  <button
-                    type="button"
-                    disabled={isSigningIn}
-                    onClick={onSignInGoogle}
-                    className="w-full py-3 px-4 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-60 text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
-                  >
-                    <LogIn className="w-4 h-4 shrink-0" />
-                    <span>
-                      {isSigningIn ? t.auth.signingIn : t.auth.continueWithGoogle}
-                    </span>
-                  </button>
+
+                  {pendingTgAuthUrl ? (
+                    <div className="space-y-2.5 pt-1">
+                      <div className="p-3 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-900 space-y-1">
+                        <div className="font-semibold flex items-center gap-1.5">
+                          <RefreshCw className="w-3.5 h-3.5 animate-spin shrink-0" />
+                          <span>{t.auth.tgWaitingTitle}</span>
+                        </div>
+                        <p className="text-[11px] leading-relaxed text-amber-800">
+                          {t.auth.tgWaitingDesc}
+                        </p>
+                      </div>
+                      <a
+                        href={pendingTgAuthUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="w-full py-2.5 px-4 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold inline-flex items-center justify-center gap-2 transition-colors"
+                      >
+                        <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                        <span>{t.auth.tgOpenBrowserFallback}</span>
+                      </a>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={isSigningIn}
+                      onClick={onSignInGoogle}
+                      className="w-full py-3 px-4 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-60 text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                    >
+                      <LogIn className="w-4 h-4 shrink-0" />
+                      <span>
+                        {isSigningIn ? t.auth.signingIn : t.auth.continueWithGoogle}
+                      </span>
+                    </button>
+                  )}
                 </div>
 
                 <div className="flex justify-between text-base font-bold text-zinc-950 pt-2 border-t border-zinc-100 tabular-nums">
@@ -710,7 +745,7 @@ export function CartDrawer({
                     <h3 className="font-display text-base font-bold text-zinc-950">
                       {t.cart.fastCheckout}
                     </h3>
-                    {user.provider === 'google' && user.email && (
+                    {user?.email && (
                       <div className="flex items-center gap-1.5 text-xs text-emerald-700 bg-emerald-50 border border-emerald-200/80 rounded-lg px-2.5 py-1.5">
                         <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
                         <span className="truncate font-medium">

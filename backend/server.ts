@@ -1516,18 +1516,547 @@ interface CompactCatalogItem {
   ageSizes: Record<string, number>;
 }
 
+type FaqLang = 'ru' | 'uz' | 'en';
+type AgeSizeBucket = '8-9y' | '10-11y' | '12-13y' | '14-16y';
+type RuleCategoryKey = 'Dresses' | 'Hoodies' | 'Denim' | 'Sets' | 'Jackets' | 'Skirts';
+type ColorBucket = 'pink' | 'lilac' | 'blue' | 'yellow' | 'mint' | 'white' | 'black' | 'beige';
+type SynonymGroup = readonly RegExp[];
+
+interface RuleIntentDefinition {
+  id: string;
+  requiredSynonymGroups: readonly SynonymGroup[];
+  optionalSynonymGroups?: readonly SynonymGroup[];
+  excludedPatterns?: readonly RegExp[];
+  maxWords?: number;
+  requiresFocusedProduct?: boolean;
+  baseConfidence: number;
+  buildAnswer: (
+    lang: FaqLang,
+    focusedProduct?: Record<string, unknown> | null,
+  ) => { answer: string; matchedProductId: string | null } | null;
+}
+
+interface ExtractedQueryConstraints {
+  category: RuleCategoryKey | null;
+  sizeKey: AgeSizeBucket | null;
+  color: ColorBucket | null;
+  maxPriceUzs: number | null;
+  minPriceUzs: number | null;
+  excludedCategories: RuleCategoryKey[];
+  excludedColors: ColorBucket[];
+  excludedTerms: string[];
+  asksStockOrCatalog: boolean;
+  isOpenEndedAdvice: boolean;
+}
+
+interface RuleEvaluationResult {
+  ruleId: string;
+  answer: string;
+  matchedProductId: string | null;
+  confidence: number;
+}
+
+const RULE_CONFIDENCE_THRESHOLD = 0.72;
+const RULE_AMBIGUITY_MARGIN = 0.14;
+
+const FAQ_CATEGORY_SYNONYM_GROUPS: Record<RuleCategoryKey, readonly RegExp[]> = {
+  Dresses: [/плать/i, /сарафан/i, /koylak/i, /ko'ylak/i, /ko‘ylak/i, /\bdress(?:es)?\b/i, /\bsundress\b/i],
+  Hoodies: [/худи/i, /толстовк/i, /свитшот/i, /кофт/i, /\bxudi\b/i, /\bhoodie/i, /\bsweatshirt/i],
+  Denim: [/джинс/i, /брюк/i, /карго/i, /\bjinsi\b/i, /\bshim\b/i, /\bdenim\b/i, /\bjeans\b/i, /\bcargo\b/i],
+  Sets: [/комплект/i, /костюм/i, /набор/i, /двойк/i, /komplekt/i, /kostyum/i, /\bsets?\b/i, /\boutfit/i],
+  Jackets: [/куртк/i, /бомбер/i, /ветровк/i, /жилет/i, /kurtka/i, /bomber/i, /\bjacket/i, /\bvarsity\b/i],
+  Skirts: [/юбк/i, /yubka/i, /\bskirt/i],
+};
+
+const FAQ_COLOR_SYNONYM_GROUPS: Record<ColorBucket, readonly RegExp[]> = {
+  pink: [/розов/i, /пудр/i, /малин/i, /клубнич/i, /pushti/i, /\bpink\b/i, /\bberry\b/i, /\brose\b/i],
+  lilac: [/сирен/i, /лавандов/i, /фиолет/i, /лилов/i, /binafsha/i, /siyohrang/i, /\blilac\b/i, /\blavender\b/i, /\bpurple\b/i],
+  blue: [/син(?:ий|яя|ее|ие)?/i, /голуб/i, /индиго/i, /ko'k/i, /ko‘k/i, /\bkok\b/i, /havorang/i, /\bblue\b/i, /\bindigo\b/i],
+  yellow: [/желт/i, /жёлт/i, /лимон/i, /солнеч/i, /sariq/i, /\byellow\b/i, /\bsunshine\b/i],
+  mint: [/зелен/i, /зелён/i, /мят/i, /yashil/i, /yalpiz/i, /\bmint\b/i, /\bgreen\b/i],
+  white: [/бел(?:ый|ая|ое|ые)?/i, /кремов/i, /молоч/i, /\boq\b/i, /qaymoq/i, /\bwhite\b/i, /\bcream\b/i, /\bivory\b/i],
+  black: [/черн/i, /чёрн/i, /\bqora\b/i, /\bblack\b/i],
+  beige: [/беж/i, /песоч/i, /кофе/i, /och\s+jigarrang/i, /\bbeige\b/i, /\bsand\b/i],
+};
+
+function matchesFaqSynonymGroup(text: string, group: SynonymGroup): boolean {
+  return group.some((pattern) => pattern.test(text));
+}
+
+function mapAgeOrHeightToSizeBucket(age?: number | null, heightCm?: number | null): AgeSizeBucket | null {
+  if (typeof age === 'number' && Number.isFinite(age)) {
+    if (age >= 7 && age <= 9) return '8-9y';
+    if (age >= 10 && age <= 11) return '10-11y';
+    if (age >= 12 && age <= 13) return '12-13y';
+    if (age >= 14 && age <= 17) return '14-16y';
+  }
+  if (typeof heightCm === 'number' && Number.isFinite(heightCm)) {
+    if (heightCm >= 122 && heightCm <= 137) return '8-9y';
+    if (heightCm >= 138 && heightCm <= 149) return '10-11y';
+    if (heightCm >= 150 && heightCm <= 161) return '12-13y';
+    if (heightCm >= 162 && heightCm <= 176) return '14-16y';
+  }
+  return null;
+}
+
+function parseFaqPriceAmount(rawDigits: string, unitRaw?: string): number {
+  const num = Number(rawDigits.replace(/[\s.,_]/g, ''));
+  if (!Number.isFinite(num) || num <= 0) return 0;
+  const unit = (unitRaw ?? '').toLowerCase();
+  if (/^(?:k|к|тыс|ming|thousand)$/.test(unit) || (num < 1000 && unit !== '')) {
+    return Math.round(num * 1000);
+  }
+  return num < 1000 ? Math.round(num * 1000) : Math.round(num);
+}
+
+function extractFaqQueryConstraints(q: string): ExtractedQueryConstraints {
+  const excludedColors: ColorBucket[] = [];
+  const excludedCategories: RuleCategoryKey[] = [];
+  const excludedTerms: string[] = [];
+
+  // Parse explicit NOT phrases (RU/UZ/EN)
+  const negationRegex =
+    /(?:^|\s)(?:не|без|кроме|not|no|without|except)\s+([a-zа-яёўқғҳ'‘-]+)|([a-zа-яёўқғҳ'‘-]+)\s+(?:emas|kerak\s+emas|bo'lmasin|bolmasin)/gi;
+  for (const match of q.matchAll(negationRegex)) {
+    const token = (match[1] ?? match[2] ?? '').trim().toLowerCase();
+    if (!token || token.length < 2) continue;
+    let mappedNegation = false;
+    for (const [color, patterns] of Object.entries(FAQ_COLOR_SYNONYM_GROUPS) as Array<
+      [ColorBucket, readonly RegExp[]]
+    >) {
+      if (patterns.some((p) => p.test(token))) {
+        if (!excludedColors.includes(color)) excludedColors.push(color);
+        mappedNegation = true;
+      }
+    }
+    for (const [cat, patterns] of Object.entries(FAQ_CATEGORY_SYNONYM_GROUPS) as Array<
+      [RuleCategoryKey, readonly RegExp[]]
+    >) {
+      if (patterns.some((p) => p.test(token))) {
+        if (!excludedCategories.includes(cat)) excludedCategories.push(cat);
+        mappedNegation = true;
+      }
+    }
+    if (!mappedNegation) {
+      excludedTerms.push(token);
+    }
+  }
+
+  let category: RuleCategoryKey | null = null;
+  for (const [cat, patterns] of Object.entries(FAQ_CATEGORY_SYNONYM_GROUPS) as Array<
+    [RuleCategoryKey, readonly RegExp[]]
+  >) {
+    if (!excludedCategories.includes(cat) && matchesFaqSynonymGroup(q, patterns)) {
+      category = cat;
+      break;
+    }
+  }
+
+  let color: ColorBucket | null = null;
+  for (const [c, patterns] of Object.entries(FAQ_COLOR_SYNONYM_GROUPS) as Array<
+    [ColorBucket, readonly RegExp[]]
+  >) {
+    if (!excludedColors.includes(c) && matchesFaqSynonymGroup(q, patterns)) {
+      color = c;
+      break;
+    }
+  }
+
+  let sizeKey: AgeSizeBucket | null = null;
+  const explicitSize = q.match(
+    /(?<![a-zа-яёўқғҳ0-9])(8-9|10-11|12-13|14-16)\s*(?:y|лет|yosh)?(?![a-zа-яёўқғҳ0-9])/i,
+  );
+  if (explicitSize) {
+    sizeKey = `${explicitSize[1]}y` as AgeSizeBucket;
+  } else {
+    const ageMatch = q.match(
+      /(?:на\s*)?(\d{1,2})\s*(?:лет|года|год|yosh|yo'sh|y\.o\.|years?\s*old)(?![a-zа-яёўқғҳ0-9])/i,
+    );
+    const heightMatch = q.match(
+      /(?:рост|bo'y|bo‘y|boy|height)?\s*(1[2-7]\d)\s*(?:см|sm|cm)(?![a-zа-яёўқғҳ0-9])/i,
+    );
+    sizeKey = mapAgeOrHeightToSizeBucket(
+      ageMatch ? Number(ageMatch[1]) : null,
+      heightMatch ? Number(heightMatch[1]) : null,
+    );
+  }
+
+  let maxPriceUzs: number | null = null;
+  let minPriceUzs: number | null = null;
+  const maxMatch = q.match(
+    /(?:до|дешевле|не\s+дороже|меньше|under|below|max|up\s*to)\s*(\d[\d\s.,]{0,10})\s*(k|к|тыс|ming|сум|so'm|som|uzs)?(?![a-zа-яёўқғҳ0-9])|(\d[\d\s.,]{0,10})\s*(k|к|тыс|ming)?\s*(?:gacha|dan\s+kam|дан\s+кам)(?![a-zа-яёўқғҳ0-9])/i,
+  );
+  if (maxMatch) {
+    const rawVal = maxMatch[1] ?? maxMatch[3] ?? '';
+    const unitVal = maxMatch[2] ?? maxMatch[4];
+    const parsed = parseFaqPriceAmount(rawVal, unitVal);
+    if (parsed >= 20_000) maxPriceUzs = parsed;
+  }
+  const minMatch = q.match(
+    /(?:от|дороже|выше|from|over|min|above)\s*(\d[\d\s.,]{0,10})\s*(k|к|тыс|ming|сум|so'm|som|uzs)?(?![a-zа-яёўқғҳ0-9])|(\d[\d\s.,]{0,10})\s*(k|к|тыс|ming)?\s*(?:dan\s+boshlab|dan\s+yuqori)(?![a-zа-яёўқғҳ0-9])/i,
+  );
+  if (minMatch) {
+    const rawVal = minMatch[1] ?? minMatch[3] ?? '';
+    const unitVal = minMatch[2] ?? minMatch[4];
+    const parsed = parseFaqPriceAmount(rawVal, unitVal);
+    if (parsed >= 20_000) minPriceUzs = parsed;
+  }
+
+  const asksStockOrCatalog =
+    /(?:есть\s+ли|в\s+наличии|покажи|подбери|посоветуй|найди|хочу|нужн|сколько\s+стоит|цена|bormi|chiqtimi|narx|qancha|ko'rsat|topib\s+ber|kerak|show|find|available|in\s+stock|price|how\s+much)/i.test(
+      q,
+    );
+
+  const isOpenEndedAdvice =
+    /(?:почему|зачем|с\s+чем\s+носить|сочетать|отличи|сравни|подарок|лучше\s+взять|какая\s+ткань|состав|уход|стирать|why|combine|outfit\s+idea|gift|compare|which\s+is\s+better|fabric|wash|nimaga|nima\s+bilan|sovg'a|qaysi\s+biri\s+yaxshi)/i.test(
+      q,
+    );
+
+  return {
+    category,
+    sizeKey,
+    color,
+    maxPriceUzs,
+    minPriceUzs,
+    excludedCategories,
+    excludedColors,
+    excludedTerms,
+    asksStockOrCatalog,
+    isOpenEndedAdvice,
+  };
+}
+
+function itemMatchesFaqColor(itemText: string, color: ColorBucket): boolean {
+  return FAQ_COLOR_SYNONYM_GROUPS[color].some((pattern) => pattern.test(itemText));
+}
+
+function itemMatchesFaqCategory(categoryText: string, titleText: string, cat: RuleCategoryKey): boolean {
+  const normalized = categoryText.trim().toLowerCase();
+  if (normalized === cat.toLowerCase()) return true;
+  return FAQ_CATEGORY_SYNONYM_GROUPS[cat].some((pattern) =>
+    pattern.test(`${categoryText} ${titleText}`),
+  );
+}
+
+function evaluateBackendCatalogConstraintRule(params: {
+  q: string;
+  lang: FaqLang;
+  catalog: CompactCatalogItem[];
+  constraints: ExtractedQueryConstraints;
+}): RuleEvaluationResult | null {
+  const { constraints, catalog, lang } = params;
+  if (catalog.length === 0) return null;
+
+  const attributeCount =
+    (constraints.category ? 1 : 0) +
+    (constraints.sizeKey ? 1 : 0) +
+    (constraints.color ? 1 : 0) +
+    (constraints.maxPriceUzs !== null || constraints.minPriceUzs !== null ? 1 : 0);
+  const exclusionCount =
+    (constraints.excludedColors.length > 0 ? 1 : 0) +
+    (constraints.excludedCategories.length > 0 ? 1 : 0) +
+    (constraints.excludedTerms.length > 0 ? 1 : 0);
+  const totalConstraints = attributeCount + exclusionCount;
+
+  if (totalConstraints === 0 || constraints.isOpenEndedAdvice) return null;
+
+  const matches = catalog.filter((item) => {
+    const title = String(item.title ?? '');
+    const category = String(item.category ?? '');
+    const combinedText = `${title} ${category}`.toLowerCase();
+    const price = Number(item.priceUzs ?? 0);
+    const sizes = item.ageSizes ?? {};
+
+    // AND logic across required attributes
+    if (constraints.category && !itemMatchesFaqCategory(category, title, constraints.category)) {
+      return false;
+    }
+    if (constraints.color && !itemMatchesFaqColor(combinedText, constraints.color)) {
+      return false;
+    }
+    if (constraints.sizeKey) {
+      const qty = Number(sizes[constraints.sizeKey] ?? 0);
+      if (qty <= 0) return false;
+    } else {
+      const totalStock = Object.values(sizes).reduce((sum, n) => sum + Math.max(0, Number(n) || 0), 0);
+      if (totalStock <= 0) return false;
+    }
+    if (constraints.maxPriceUzs !== null && price > constraints.maxPriceUzs) {
+      return false;
+    }
+    if (constraints.minPriceUzs !== null && price < constraints.minPriceUzs) {
+      return false;
+    }
+
+    // NOT logic across excluded attributes/terms
+    if (constraints.excludedCategories.some((exCat) => itemMatchesFaqCategory(category, title, exCat))) {
+      return false;
+    }
+    if (constraints.excludedColors.some((exCol) => itemMatchesFaqColor(combinedText, exCol))) {
+      return false;
+    }
+    if (constraints.excludedTerms.some((term) => combinedText.includes(term))) {
+      return false;
+    }
+    return true;
+  });
+
+  let confidence = 0.54 + Math.min(0.36, totalConstraints * 0.12);
+  if (constraints.asksStockOrCatalog) confidence += 0.12;
+  if (matches.length === 0 && totalConstraints < 2) confidence -= 0.25;
+  if (params.q.split(/\s+/).filter(Boolean).length > 14) confidence -= 0.18;
+  confidence = Math.max(0, Math.min(0.96, confidence));
+
+  if (confidence < RULE_CONFIDENCE_THRESHOLD) return null;
+
+  const pick = (uz: string, ru: string, en: string) =>
+    lang === 'uz' ? uz : lang === 'en' ? en : ru;
+
+  if (matches.length === 0) {
+    return {
+      ruleId: 'catalog_filter_empty',
+      matchedProductId: null,
+      confidence,
+      answer: pick(
+        'Afsuski, siz so‘ragan barcha shartlarga mos mahsulot hozircha topilmadi. Boshqa o‘lcham yoki toifani ko‘rib chiqing!',
+        'К сожалению, по всем заданным фильтрам сейчас нет вещей в наличии. Попробуйте изменить размер или бюджет!',
+        'No items currently match all of those filters in stock. Try adjusting the size or price range!',
+      ),
+    };
+  }
+
+  const lines = matches.slice(0, 3).map((item) => {
+    const priceStr = `${Math.round(Number(item.priceUzs ?? 0)).toLocaleString('en-US').replace(/,/g, ' ')} UZS`;
+    const availableSizes = Object.entries(item.ageSizes ?? {})
+      .filter(([, q]) => Number(q) > 0)
+      .map(([sz, q]) => `${sz} (${q})`)
+      .join(', ');
+    return `• ${item.title} — ${priceStr}${availableSizes ? ` · ${availableSizes}` : ''}`;
+  });
+
+  const header = pick(
+    `Topilgan modellar (${matches.length}):`,
+    `Найдено по вашему запросу (${matches.length}):`,
+    `Matching items in stock (${matches.length}):`,
+  );
+
+  return {
+    ruleId: 'catalog_filter',
+    matchedProductId: matches[0]?.id ?? null,
+    confidence,
+    answer: `${header}\n${lines.join('\n')}`,
+  };
+}
+
+function buildBackendFaqRules(): readonly RuleIntentDefinition[] {
+  const hasGarmentExcluded: readonly RegExp[] = [
+    /koylak|ko'ylak|ko‘ylak|xudi|hoodie|dress|плать|худи|джинс|jinsi|shim|kostyum|komplekt|комплект|yubka|юбк|kurtka|куртк|futbolk/i,
+  ];
+  const priceWordsExcluded: readonly RegExp[] = [
+    /сколько|стоит|цена|нарх|narx|qancha|how much|price|cost|bormi|есть ли/i,
+  ];
+  const cancelRefundExcluded: readonly RegExp[] = [
+    /возврат|обмен|помен|отмен|qaytar|almashtir|bekor|return|exchange|swap|refund|cancel/i,
+  ];
+
+  return [
+    {
+      id: 'thanks',
+      requiredSynonymGroups: [
+        [/(?<![a-zа-яёўқғҳ0-9])(?:rahmat|спасибо|благодар[а-яё]*|thanks?|thank\s+you)(?![a-zа-яёўқғҳ0-9])/i],
+      ],
+      excludedPatterns: [...hasGarmentExcluded, ...priceWordsExcluded, /адрес|достав|оплат|размер/i],
+      maxWords: 5,
+      baseConfidence: 0.95,
+      buildAnswer: (lang) => ({
+        answer:
+          lang === 'uz'
+            ? 'Arzimaydi! 🌸 Yana savollar bo‘lsa bemalol yozing yoki katalogga qarang.'
+            : lang === 'en'
+            ? 'You’re welcome! 🌸 Feel free to ask anytime or browse our catalog.'
+            : 'Всегда рады помочь! 🌸 Если появятся вопросы — пишите или открывайте каталог.',
+        matchedProductId: null,
+      }),
+    },
+    {
+      id: 'greeting',
+      requiredSynonymGroups: [
+        [/(?<![a-zа-яёўқғҳ0-9])(?:assalom[a-z]*|salom|привет|здравствуй[а-яё]*|салом|hello|hi|hey)(?![a-zа-яёўқғҳ0-9])/i],
+      ],
+      excludedPatterns: [
+        ...hasGarmentExcluded,
+        ...priceWordsExcluded,
+        ...cancelRefundExcluded,
+        /адрес|где|достав|оплат|размер|телефон|manzil|narx|address|size|pay/i,
+      ],
+      maxWords: 4,
+      baseConfidence: 0.92,
+      buildAnswer: (lang) => ({
+        answer:
+          lang === 'uz'
+            ? 'Assalomu alaykum! 🌸 Marvarid Girls do‘koniga xush kelibsiz. Narx, o‘lcham, manzil yoki aloqa bo‘yicha savolingizni yozing!'
+            : lang === 'en'
+            ? 'Assalomu alaykum! 🌸 Welcome to Marvarid Girls! Ask about sizes, prices, location, or contacts.'
+            : 'Assalomu alaykum! 🌸 Добро пожаловать в Marvarid Girls! Напишите, что вас интересует: размеры, цена, адрес или доставка.',
+        matchedProductId: null,
+      }),
+    },
+    {
+      id: 'contacts',
+      requiredSynonymGroups: [
+        [
+          /telefon|raqam|nomer|bog'lan|boglan|aloqa|телефон|номер|контакт|позвон|связ|phone|call|contact|канал|kanal|соцсет/i,
+          /(?<![a-zа-яёўқғҳ0-9])(?:tg|t\.me|insta|instagram|инст[а-яё]*)(?![a-zа-яёўқғҳ0-9])/i,
+        ],
+      ],
+      optionalSynonymGroups: [[/telegram|телеграм|номер|manager|менеджер/i]],
+      excludedPatterns: [...hasGarmentExcluded, ...priceWordsExcluded, /chiqtimi|keldimi/i],
+      baseConfidence: 0.88,
+      buildAnswer: (lang) => ({
+        answer:
+          lang === 'uz'
+            ? `📞 Aloqa raqamlari:\n• +998 33 571 11 12\n• +998 33 571 11 13\n\n📣 Telegram kanal: ${STORE_TELEGRAM_CHANNEL}\n📸 Instagram: @marvarid_girls (${STORE_INSTAGRAM_URL})`
+            : lang === 'en'
+            ? `📞 Store Phones:\n• +998 33 571 11 12\n• +998 33 571 11 13\n\n📣 Telegram Channel: ${STORE_TELEGRAM_CHANNEL}\n📸 Instagram: @marvarid_girls (${STORE_INSTAGRAM_URL})`
+            : `📞 Контакты магазина:\n• +998 33 571 11 12\n• +998 33 571 11 13\n\n📣 Telegram-канал: ${STORE_TELEGRAM_CHANNEL}\n📸 Instagram: @marvarid_girls (${STORE_INSTAGRAM_URL})`,
+        matchedProductId: null,
+      }),
+    },
+    {
+      id: 'location_delivery',
+      requiredSynonymGroups: [
+        [
+          /manzil|qayer|qayda|lokatsiy|xarita|kart|olib ket|yetkaz|dostavk|yandeks|yandex|ish vaqt|nechigacha|адрес|где(?![а-яё])|локац|карт|самовывоз|доставк|яндекс|график|режим|шайхант|онколог|location|address|where\b|maps|pickup|delivery|hours|open/i,
+        ],
+      ],
+      optionalSynonymGroups: [[/ташкент|toshkent|шайхант|онколог|время|со скольких|до скольких/i]],
+      excludedPatterns: [/как\s+оплат|to'lov\s+qanday|payment\s+method/i],
+      baseConfidence: 0.88,
+      buildAnswer: (lang) => ({
+        answer:
+          lang === 'uz'
+            ? `📍 Manzil (Olib ketish): Toshkent, Shayxontohur tumani, Onkologiya shifoxonasi yonida.\n🗺 Google Maps: ${STORE_MAPS_URL}\n🕒 Ish vaqti: Har kuni 10:00 – 20:00\n🚕 Yetkazib berish: Toshkent bo‘ylab Yandex Delivery\n📞 Tel: ${STORE_PHONES_DISPLAY}`
+            : lang === 'en'
+            ? `📍 Pickup Store: Tashkent, Shaykhantahur district, near Oncology Hospital.\n🗺 Google Maps: ${STORE_MAPS_URL}\n🕒 Hours: Daily 10:00 – 20:00\n🚕 Delivery: Yandex Delivery across Tashkent\n📞 Phone: ${STORE_PHONES_DISPLAY}`
+            : `📍 Самовывоз: Ташкент, Шайхантахурский р-н, рядом с Онкологической больницей.\n🗺 Google Maps: ${STORE_MAPS_URL}\n🕒 График: Ежедневно 10:00 – 20:00\n🚕 Доставка: Яндекс Доставка по Ташкенту\n📞 Тел: ${STORE_PHONES_DISPLAY}`,
+        matchedProductId: null,
+      }),
+    },
+    {
+      id: 'size_guide',
+      requiredSynonymGroups: [
+        [
+          /таблиц|размер|подойд|сидит|маломер|большемер|рост(?![а-яё])|груд|тали|бедр|лекал|подбор|jadval|o'lcham|olcham|razmer|sig'ad|sigad|to'g'ri kel|togri kel|mos kel|bo'y|boy(?![a-z])|katta|kichik|fit|fitting|size chart|size guide|measure|height|chest|waist|hips/i,
+        ],
+      ],
+      optionalSynonymGroups: [[/см|sm|cm|8-9|10-11|12-13|14-16/i]],
+      excludedPatterns: priceWordsExcluded,
+      baseConfidence: 0.85,
+      buildAnswer: (lang) => ({
+        answer:
+          lang === 'uz'
+            ? '📏 O‘lchamlar jadvali (Marvarid Girls, 8–16 yosh):\n' +
+              '• 8–9y: bo‘yi 128–134 sm | ko‘krak 66–69 | bel 58–60 | bo‘ksa 70–73 sm\n' +
+              '• 10–11y: bo‘yi 140–146 sm | ko‘krak 72–75 | bel 62–64 | bo‘ksa 76–79 sm\n' +
+              '• 12–13y: bo‘yi 152–158 sm | ko‘krak 78–82 | bel 65–68 | bo‘ksa 82–86 sm\n' +
+              '• 14–16y: bo‘yi 164–170 sm | ko‘krak 84–88 | bel 68–72 | bo‘ksa 88–92 sm\n\n' +
+              '💡 Maslahat: Agar bo‘y ikki o‘lcham orasida bo‘lsa (ayniqsa xudi va kurtkalar uchun), kattaroq o‘lchamni tanlang. 14 kun ichida o‘lchamni almashtirish bepul!'
+            : lang === 'en'
+            ? '📏 Size Guide (Marvarid Girls, ages 8–16):\n' +
+              '• 8–9y: Height 128–134 cm | Chest 66–69 | Waist 58–60 | Hips 70–73 cm\n' +
+              '• 10–11y: Height 140–146 cm | Chest 72–75 | Waist 62–64 | Hips 76–79 cm\n' +
+              '• 12–13y: Height 152–158 cm | Chest 78–82 | Waist 65–68 | Hips 82–86 cm\n' +
+              '• 14–16y: Height 164–170 cm | Chest 84–88 | Waist 68–72 | Hips 88–92 cm\n\n' +
+              '💡 Tip: If height sits between two sizes (especially for hoodies/outerwear), size up. 14-day size exchange available!'
+            : '📏 Таблица размеров (Marvarid Girls, 8–16 лет):\n' +
+              '• 8–9y: рост 128–134 см | грудь 66–69 | талия 58–60 | бёдра 70–73 см\n' +
+              '• 10–11y: рост 140–146 см | грудь 72–75 | талия 62–64 | бёдра 76–79 см\n' +
+              '• 12–13y: рост 152–158 см | грудь 78–82 | талия 65–68 | бёдра 82–86 см\n' +
+              '• 14–16y: рост 164–170 см | грудь 84–88 | талия 68–72 | бёдра 88–92 см\n\n' +
+              '💡 Совет: если рост на границе двух размеров (особенно для худи и верхней одежды), лучше взять размер побольше. Обмен размера в течение 14 дней!',
+        matchedProductId: null,
+      }),
+    },
+    {
+      id: 'payment',
+      requiredSynonymGroups: [
+        [/payme|click|uzum|qr|оплат|карт|чек|to'lov|tolov|karta|chek|payment|pay\b|card|receipt/i],
+      ],
+      optionalSynonymGroups: [[/как|qanday|how|номер|счет|karta/i]],
+      excludedPatterns: cancelRefundExcluded,
+      baseConfidence: 0.87,
+      buildAnswer: (lang) => ({
+        answer:
+          lang === 'uz'
+            ? `💳 To‘lov barcha bank va to‘lov ilovalari uchun Yagona QR-kod orqali amalga oshiriladi (biznes karta: ${config.unifiedQrCardNumber}). Sayt yoki Mini Appda buyurtma bergandan so‘ng QR-kod orqali to‘lab, chek rasmi yoki PDF-faylni shu botga yuboring.`
+            : lang === 'en'
+            ? `💳 Payment works via our Unified QR Code using any banking or payment app in Uzbekistan (business card: ${config.unifiedQrCardNumber}). After checkout, scan the QR code on the website and send your photo or PDF receipt to this Telegram bot.`
+            : `💳 Оплата работает по Единому QR-коду через любое банковское или платёжное приложение Узбекистана (бизнес-карта: ${config.unifiedQrCardNumber}). После оформления заказа отсканируйте QR-код на сайте и отправьте фото или PDF чека в этот Telegram-бот.`,
+        matchedProductId: null,
+      }),
+    },
+    {
+      id: 'exchange_cancel',
+      requiredSynonymGroups: [
+        [/возврат|обмен|помен|отмен|qaytar|almashtir|bekor|return|exchange|swap|refund|cancel/i],
+      ],
+      optionalSynonymGroups: [[/заказ|товар|размер|buyurtma|order|14/i]],
+      baseConfidence: 0.88,
+      buildAnswer: (lang) => ({
+        answer:
+          lang === 'uz'
+            ? `🔄 Almashtirish va bekor qilish:\n• Kiyilmagan va birkasi saqlangan mahsulotni 14 kun ichida boshqa o‘lchamga almashtirish mumkin.\n• To‘lanmagan buyurtmani «Profil» bo‘limida bir tugma bilan bekor qilishingiz mumkin.\n📞 Yordam: ${STORE_PHONES_DISPLAY}`
+            : lang === 'en'
+            ? `🔄 Exchange & Cancellation:\n• Unworn items with tags can be exchanged within 14 days.\n• Unpaid orders can be cancelled anytime in your Profile.\n📞 Help: ${STORE_PHONES_DISPLAY}`
+            : `🔄 Обмен и отмена:\n• Вещи с бирками без следов носки можно обменять на другой размер в течение 14 дней.\n• Неоплаченный заказ можно отменить самостоятельно в разделе «Профиль».\n📞 Поддержка: ${STORE_PHONES_DISPLAY}`,
+        matchedProductId: null,
+      }),
+    },
+    {
+      id: 'focused_product_price',
+      requiredSynonymGroups: [priceWordsExcluded],
+      requiresFocusedProduct: true,
+      baseConfidence: 0.91,
+      buildAnswer: (lang, focusedProduct) => {
+        if (!focusedProduct) return null;
+        const title = String(focusedProduct.title ?? 'Item');
+        const price = Number(focusedProduct.priceUzs ?? 0);
+        const sizesObj = isRecord(focusedProduct.ageSizes) ? focusedProduct.ageSizes : {};
+        const inStock = Object.entries(sizesObj)
+          .filter(([, qty]) => Number(qty) > 0)
+          .map(([sz, qty]) => `${sz} (${qty})`)
+          .join(', ');
+        const priceStr = `${price.toLocaleString('en-US').replace(/,/g, ' ')} UZS`;
+        return {
+          answer:
+            lang === 'uz'
+              ? `👗 ${title}\n💰 Narxi: ${priceStr}\n📏 Mavjud o‘lchamlar: ${inStock || 'Hozircha tugagan'}`
+              : lang === 'en'
+              ? `👗 ${title}\n💰 Price: ${priceStr}\n📏 In stock: ${inStock || 'Out of stock'}`
+              : `👗 ${title}\n💰 Цена: ${priceStr}\n📏 В наличии: ${inStock || 'Нет в наличии'}`,
+          matchedProductId:
+            typeof focusedProduct.id === 'string' ? focusedProduct.id : null,
+        };
+      },
+    },
+  ];
+}
+
+const BACKEND_FAQ_RULES = buildBackendFaqRules();
+
 /**
- * Zero-token deterministic FAQ & catalog matcher.
- * Handles location, contacts (TG/IG/phones), fitting & size chart, payments,
- * returns, greetings, empty catalog, and direct focused-item stock/price checks
- * without consuming Gemini API tokens.
+ * Rule-based pre-AI matcher with:
+ * - Synonym groups (OR logic)
+ * - Attribute/constraint matching (AND logic for age/size/color/price)
+ * - Excluded word checks (NOT logic)
+ * - Confidence & ambiguity threshold falling back to Gemini when low or ambiguous.
  */
 function matchDeterministicFaq(params: {
   question: string;
-  lang: 'ru' | 'uz' | 'en';
+  lang: FaqLang;
   catalog: CompactCatalogItem[];
   focusedProduct?: Record<string, unknown> | null;
-}): { answer: string; matchedProductId: string | null } | null {
+}): { answer: string; matchedProductId: string | null; confidence?: number; matchedRule?: string } | null {
   const q = params.question.trim().toLowerCase();
   if (!q) return null;
 
@@ -1535,156 +2064,86 @@ function matchDeterministicFaq(params: {
   const pick = (uz: string, ru: string, en: string) =>
     lang === 'uz' ? uz : lang === 'en' ? en : ru;
 
-  // 1. Short greetings & thank-yous
-  const wordCount = q.split(/\s+/).filter(Boolean).length;
-  if (
-    wordCount <= 4 &&
-    /\b(?:assalom|salom|привет|здравствуй|салом|hello|hi|hey|rahmat|спасибо|thanks|thank)\b/i.test(
-      q,
-    )
-  ) {
-    if (/\b(?:rahmat|спасибо|thanks|thank)\b/i.test(q)) {
+  const words = q.split(/\s+/).filter(Boolean);
+  const constraints = extractFaqQueryConstraints(q);
+  const candidates: RuleEvaluationResult[] = [];
+
+  for (const rule of BACKEND_FAQ_RULES) {
+    if (rule.requiresFocusedProduct && !params.focusedProduct) continue;
+    if (rule.maxWords && words.length > rule.maxWords) continue;
+
+    // OR logic inside each synonym group, AND logic across all required groups
+    const allRequiredMatched = rule.requiredSynonymGroups.every((group) =>
+      matchesFaqSynonymGroup(q, group),
+    );
+    if (!allRequiredMatched) continue;
+
+    // NOT logic for excluded patterns
+    const hasExcluded =
+      rule.excludedPatterns?.some((pattern) => pattern.test(q)) ?? false;
+    if (hasExcluded) {
+      const hasExplicitChartSignal =
+        rule.id === 'size_guide' &&
+        /(?:таблиц|jadval|chart|guide|сидит|подойд|fit|bo'y|рост|sm|cm|см)/i.test(q);
+      if (!hasExplicitChartSignal) continue;
+    }
+
+    let confidence = rule.baseConfidence;
+    if (rule.optionalSynonymGroups) {
+      const bonusHits = rule.optionalSynonymGroups.filter((g) => matchesFaqSynonymGroup(q, g)).length;
+      confidence += Math.min(0.08, bonusHits * 0.04);
+    }
+    if (constraints.isOpenEndedAdvice) {
+      confidence -= 0.25;
+    }
+    if (words.length > 14) {
+      confidence -= 0.14;
+    }
+
+    const built = rule.buildAnswer(lang, params.focusedProduct);
+    if (!built) continue;
+
+    candidates.push({
+      ruleId: rule.id,
+      answer: built.answer,
+      matchedProductId: built.matchedProductId,
+      confidence: Math.max(0, Math.min(1, confidence)),
+    });
+  }
+
+  const catalogMatch = evaluateBackendCatalogConstraintRule({
+    q,
+    lang,
+    catalog: params.catalog,
+    constraints,
+  });
+  if (catalogMatch) {
+    candidates.push(catalogMatch);
+  }
+
+  if (candidates.length > 0) {
+    candidates.sort((a, b) => b.confidence - a.confidence);
+    const top = candidates[0];
+    const runnerUp = candidates[1];
+
+    // Fall back to Gemini when confidence is low or top two intents are ambiguously close
+    if (
+      top.confidence >= RULE_CONFIDENCE_THRESHOLD &&
+      (!runnerUp || top.confidence - runnerUp.confidence >= RULE_AMBIGUITY_MARGIN)
+    ) {
       return {
-        answer: pick(
-          'Arzimaydi! 🌸 Yana savollar bo‘lsa bemalol yozing yoki katalogga qarang.',
-          'Всегда рады помочь! 🌸 Если появятся вопросы — пишите или открывайте каталог.',
-          'You’re welcome! 🌸 Feel free to ask anytime or browse our catalog.',
-        ),
-        matchedProductId: null,
+        answer: top.answer,
+        matchedProductId: top.matchedProductId,
+        confidence: top.confidence,
+        matchedRule: top.ruleId,
       };
     }
-    return {
-      answer: pick(
-        'Assalomu alaykum! 🌸 Marvarid Girls do‘koniga xush kelibsiz. Narx, o‘lcham, manzil yoki aloqa bo‘yicha savolingizni yozing!',
-        'Assalomu alaykum! 🌸 Добро пожаловать в Marvarid Girls! Напишите, что вас интересует: размеры, цена, адрес или доставка.',
-        'Assalomu alaykum! 🌸 Welcome to Marvarid Girls! Ask about sizes, prices, location, or contacts.',
-      ),
-      matchedProductId: null,
-    };
+
+    // Ambiguous or low-confidence query -> let Gemini handle it
+    return null;
   }
 
-  // Detect garment / price intent so questions like "instagramdagi yashil koylak chiqtimi?" don't get hijacked
-  const hasGarmentOrPriceWord =
-    /(?:koylak|ko'ylak|xudi|hoodie|dress|плать|худи|джинс|jinsi|shim|kostyum|komplekt|комплект|yubka|юбк|kurtka|куртк|futbolk|narx|qancha|сколько|стоит|цена|bormi|chiqtimi|keldimi|есть ли|how much|price|cost)/i.test(
-      q,
-    );
-
-  // 2. Contacts, Telegram channel, Instagram, Phone numbers
-  const asksContacts =
-    /(?:telefon|raqam|nomer|bog'lan|boglan|aloqa|телефон|номер|контакт|позвон|связ|phone|call|contact|tg|канал|kanal|t\.me|channel|соцсет)/i.test(
-      q,
-    ) || (/(?:insta|instagram|инст)/i.test(q) && !hasGarmentOrPriceWord);
-
-  if (asksContacts) {
-    return {
-      answer: pick(
-        `📞 Aloqa raqamlari:\n• +998 33 571 11 12\n• +998 33 571 11 13\n\n📣 Telegram kanal: ${STORE_TELEGRAM_CHANNEL}\n📸 Instagram: @marvarid_girls (${STORE_INSTAGRAM_URL})`,
-        `📞 Контакты магазина:\n• +998 33 571 11 12\n• +998 33 571 11 13\n\n📣 Telegram-канал: ${STORE_TELEGRAM_CHANNEL}\n📸 Instagram: @marvarid_girls (${STORE_INSTAGRAM_URL})`,
-        `📞 Store Phones:\n• +998 33 571 11 12\n• +998 33 571 11 13\n\n📣 Telegram Channel: ${STORE_TELEGRAM_CHANNEL}\n📸 Instagram: @marvarid_girls (${STORE_INSTAGRAM_URL})`,
-      ),
-      matchedProductId: null,
-    };
-  }
-
-  // 3. Location, Pickup, Yandex Delivery & Hours
-  const asksLocation =
-    /(?:manzil|qayer|qayda|lokatsiy|xarita|kart|olib ket|yetkaz|dostavk|yandeks|yandex|ish vaqt|nechigacha|адрес|где\b|локац|карт|самовывоз|доставк|яндекс|график|режим|шайхант|онколог|location|address|where\b|maps|pickup|delivery|hours|open)/i.test(
-      q,
-    );
-
-  if (asksLocation) {
-    return {
-      answer: pick(
-        `📍 Manzil (Olib ketish): Toshkent, Shayxontohur tumani, Onkologiya shifoxonasi yonida.\n🗺 Google Maps: ${STORE_MAPS_URL}\n🕒 Ish vaqti: Har kuni 10:00 – 20:00\n🚕 Yetkazib berish: Toshkent bo‘ylab Yandex Delivery\n📞 Tel: ${STORE_PHONES_DISPLAY}`,
-        `📍 Самовывоз: Ташкент, Шайхантахурский р-н, рядом с Онкологической больницей.\n🗺 Google Maps: ${STORE_MAPS_URL}\n🕒 График: Ежедневно 10:00 – 20:00\n🚕 Доставка: Яндекс Доставка по Ташкенту\n📞 Тел: ${STORE_PHONES_DISPLAY}`,
-        `📍 Pickup Store: Tashkent, Shaykhantahur district, near Oncology Hospital.\n🗺 Google Maps: ${STORE_MAPS_URL}\n🕒 Hours: Daily 10:00 – 20:00\n🚕 Delivery: Yandex Delivery across Tashkent\n📞 Phone: ${STORE_PHONES_DISPLAY}`,
-      ),
-      matchedProductId: null,
-    };
-  }
-
-  // 4. Clothes Fitting & Size Chart (Таблица размеров / O'lchamlar jadvali)
-  const asksFittingOrChart =
-    /(?:таблиц|размер|подойд|сидит|маломер|большемер|рост\b|груд|тали|бедр|лекал|подбор|jadval|o'lcham|olcham|razmer|sig'ad|sigad|to'g'ri kel|togri kel|mos kel|bo'y|boy\b|katta|kichik|fit|fitting|size chart|size guide|measure|height|chest|waist|hips)/i.test(
-      q,
-    );
-  const asksPriceExplicitly =
-    /(?:сколько|стоит|цена|нарх|narx|qancha|how much|price|cost|bormi|есть ли)/i.test(q);
-
-  if (asksFittingOrChart && (!asksPriceExplicitly || /(?:таблиц|jadval|chart|guide|сидит|подойд|fit|bo'y|рост|sm|cm|см)/i.test(q))) {
-    return {
-      answer: pick(
-        '📏 O‘lchamlar jadvali (Marvarid Girls, 8–16 yosh):\n' +
-          '• 8–9y: bo‘yi 128–134 sm | ko‘krak 66–69 | bel 58–60 | bo‘ksa 70–73 sm\n' +
-          '• 10–11y: bo‘yi 140–146 sm | ko‘krak 72–75 | bel 62–64 | bo‘ksa 76–79 sm\n' +
-          '• 12–13y: bo‘yi 152–158 sm | ko‘krak 78–82 | bel 65–68 | bo‘ksa 82–86 sm\n' +
-          '• 14–16y: bo‘yi 164–170 sm | ko‘krak 84–88 | bel 68–72 | bo‘ksa 88–92 sm\n\n' +
-          '💡 Maslahat: Agar bo‘y ikki o‘lcham orasida bo‘lsa (ayniqsa xudi va kurtkalar uchun), kattaroq o‘lchamni tanlang. 14 kun ichida o‘lchamni almashtirish bepul!',
-        '📏 Таблица размеров (Marvarid Girls, 8–16 лет):\n' +
-          '• 8–9y: рост 128–134 см | грудь 66–69 | талия 58–60 | бёдра 70–73 см\n' +
-          '• 10–11y: рост 140–146 см | грудь 72–75 | талия 62–64 | бёдра 76–79 см\n' +
-          '• 12–13y: рост 152–158 см | грудь 78–82 | талия 65–68 | бёдра 82–86 см\n' +
-          '• 14–16y: рост 164–170 см | грудь 84–88 | талия 68–72 | бёдра 88–92 см\n\n' +
-          '💡 Совет: если рост на границе двух размеров (особенно для худи и верхней одежды), лучше взять размер побольше. Обмен размера в течение 14 дней!',
-        '📏 Size Guide (Marvarid Girls, ages 8–16):\n' +
-          '• 8–9y: Height 128–134 cm | Chest 66–69 | Waist 58–60 | Hips 70–73 cm\n' +
-          '• 10–11y: Height 140–146 cm | Chest 72–75 | Waist 62–64 | Hips 76–79 cm\n' +
-          '• 12–13y: Height 152–158 cm | Chest 78–82 | Waist 65–68 | Hips 82–86 cm\n' +
-          '• 14–16y: Height 164–170 cm | Chest 84–88 | Waist 68–72 | Hips 88–92 cm\n\n' +
-          '💡 Tip: If height sits between two sizes (especially for hoodies/outerwear), size up. 14-day size exchange available!',
-      ),
-      matchedProductId: null,
-    };
-  }
-
-  // 5. Payment methods (Unified QR code)
-  if (/(?:payme|click|uzum|qr|оплат|карт|чек|to'lov|tolov|karta|chek|payment|pay\b|card|receipt)/i.test(q)) {
-    return {
-      answer: pick(
-        `💳 To‘lov barcha bank va to‘lov ilovalari uchun Yagona QR-kod orqali amalga oshiriladi (biznes karta: ${config.unifiedQrCardNumber}). Sayt yoki Mini Appda buyurtma bergandan so‘ng QR-kod orqali to‘lab, chek rasmi yoki PDF-faylni shu botga yuboring.`,
-        `💳 Оплата работает по Единому QR-коду через любое банковское или платёжное приложение Узбекистана (бизнес-карта: ${config.unifiedQrCardNumber}). После оформления заказа отсканируйте QR-код на сайте и отправьте фото или PDF чека в этот Telegram-бот.`,
-        `💳 Payment works via our Unified QR Code using any banking or payment app in Uzbekistan (business card: ${config.unifiedQrCardNumber}). After checkout, scan the QR code on the website and send your photo or PDF receipt to this Telegram bot.`,
-      ),
-      matchedProductId: null,
-    };
-  }
-
-  // 6. Returns, Exchange & Order Cancellation
-  if (/(?:возврат|обмен|помен|отмен|qaytar|almashtir|bekor|return|exchange|swap|cancel)/i.test(q)) {
-    return {
-      answer: pick(
-        `🔄 Almashtirish va bekor qilish:\n• Kiyilmagan va birkasi saqlangan mahsulotni 14 kun ichida boshqa o‘lchamga almashtirish mumkin.\n• To‘lanmagan buyurtmani «Profil» bo‘limida bir tugma bilan bekor qilishingiz mumkin.\n📞 Yordam: ${STORE_PHONES_DISPLAY}`,
-        `🔄 Обмен и отмена:\n• Вещи с бирками без следов носки можно обменять на другой размер в течение 14 дней.\n• Неоплаченный заказ можно отменить самостоятельно в разделе «Профиль».\n📞 Поддержка: ${STORE_PHONES_DISPLAY}`,
-        `🔄 Exchange & Cancellation:\n• Unworn items with tags can be exchanged within 14 days.\n• Unpaid orders can be cancelled anytime in your Profile.\n📞 Help: ${STORE_PHONES_DISPLAY}`,
-      ),
-      matchedProductId: null,
-    };
-  }
-
-  // 7. Focused product direct price/stock check (saves Gemini call on Mini App PDP)
-  if (params.focusedProduct && asksPriceExplicitly) {
-    const title = String(params.focusedProduct.title ?? 'Item');
-    const price = Number(params.focusedProduct.priceUzs ?? 0);
-    const sizesObj = isRecord(params.focusedProduct.ageSizes)
-      ? params.focusedProduct.ageSizes
-      : {};
-    const inStock = Object.entries(sizesObj)
-      .filter(([, qty]) => Number(qty) > 0)
-      .map(([sz, qty]) => `${sz} (${qty})`)
-      .join(', ');
-    const priceStr = `${price.toLocaleString('en-US').replace(/,/g, ' ')} UZS`;
-    return {
-      answer: pick(
-        `👗 ${title}\n💰 Narxi: ${priceStr}\n📏 Mavjud o‘lchamlar: ${inStock || 'Hozircha tugagan'}`,
-        `👗 ${title}\n💰 Цена: ${priceStr}\n📏 В наличии: ${inStock || 'Нет в наличии'}`,
-        `👗 ${title}\n💰 Price: ${priceStr}\n📏 In stock: ${inStock || 'Out of stock'}`,
-      ),
-      matchedProductId:
-        typeof params.focusedProduct.id === 'string' ? params.focusedProduct.id : null,
-    };
-  }
-
-  // 8. Zero-token short-circuit when catalog has 0 published items (avoids burning AI tokens!)
+  // Zero-token short-circuit when catalog has 0 published items (avoids burning AI tokens!)
   if (params.catalog.length === 0) {
     return {
       answer: pick(
@@ -1693,6 +2152,8 @@ function matchDeterministicFaq(params: {
         `Assalomu alaykum! 🌸 Our online catalog is currently being updated. Check new arrivals & availability here:\n📣 Telegram: ${STORE_TELEGRAM_CHANNEL}\n📸 Instagram: @marvarid_girls\n📞 Phone: ${STORE_PHONES_DISPLAY}`,
       ),
       matchedProductId: null,
+      confidence: 0.8,
+      matchedRule: 'empty_catalog',
     };
   }
 
@@ -3331,6 +3792,8 @@ function normalizeAdminVerifications(raw: unknown): AdminVerificationsState {
   };
 }
 
+const REQUIRED_ADMIN_APPROVALS = 1;
+
 function getOrderVerificationProgress(order: Partial<OrderRow>): {
   approved_count: number;
   required_count: number;
@@ -3342,12 +3805,10 @@ function getOrderVerificationProgress(order: Partial<OrderRow>): {
       ? ({ ...orderMetaFallbackCache.get(order.id), ...order } as Partial<OrderRow>)
       : order;
   const verif = normalizeAdminVerifications(merged.admin_verifications);
-  const approvedCount = verif.required_admin_ids.filter((id) =>
-    Boolean(verif.approvals[id]),
-  ).length;
+  const approvedCount = Object.keys(verif.approvals).length;
   return {
-    approved_count: approvedCount,
-    required_count: verif.required_admin_ids.length,
+    approved_count: Math.min(approvedCount, REQUIRED_ADMIN_APPROVALS),
+    required_count: REQUIRED_ADMIN_APPROVALS,
     rejected: Boolean(verif.rejected_by),
     receipt_submitted: Boolean(merged.receipt_file_id) || verif.receipt_revision > 0,
   };
@@ -3414,8 +3875,9 @@ function buildAdminReceiptCaptionHtml(
   fromUser?: TgUser | null,
 ): string {
   const required = verif.required_admin_ids;
-  const approvedCount = required.filter((id) => Boolean(verif.approvals[id])).length;
-  const totalAdmins = required.length;
+  const approvalList = Object.values(verif.approvals);
+  const approvedCount = approvalList.length;
+  const isAccepted = approvedCount >= REQUIRED_ADMIN_APPROVALS;
 
   const senderLabel = fromUser
     ? `${escapeHtml([fromUser.first_name, fromUser.last_name].filter(Boolean).join(' ') || 'Клиент')}${
@@ -3431,8 +3893,18 @@ function buildAdminReceiptCaptionHtml(
     if (verif.rejected_by?.admin_id === adminId) {
       return `❌ ${escapeHtml(verif.rejected_by.admin_name)} (${escapeHtml(adminId)}) — отклонён`;
     }
-    return `⏳ Админ <code>${escapeHtml(adminId)}</code>`;
+    return isAccepted
+      ? `➖ Админ <code>${escapeHtml(adminId)}</code>`
+      : `⏳ Админ <code>${escapeHtml(adminId)}</code>`;
   });
+
+  for (const extraApproval of approvalList) {
+    if (!required.includes(extraApproval.admin_id)) {
+      statusLines.push(
+        `✅ ${escapeHtml(extraApproval.admin_name)} (${escapeHtml(extraApproval.admin_id)})`,
+      );
+    }
+  }
 
   let headline = `🧾 <b>Чек оплаты (рев. #${verif.receipt_revision}) · Заказ #${escapeHtml(
     shortOrderId(order.id),
@@ -3441,8 +3913,9 @@ function buildAdminReceiptCaptionHtml(
     headline = `❌ <b>ЧЕК ОТКЛОНЁН (${escapeHtml(
       verif.rejected_by.admin_name,
     )}) · Заказ #${escapeHtml(shortOrderId(order.id))}</b>`;
-  } else if (approvedCount >= totalAdmins && totalAdmins > 0) {
-    headline = `✅ <b>ОПЛАТА ПОДТВЕРЖДЕНА (${approvedCount}/${totalAdmins}) · Заказ #${escapeHtml(
+  } else if (isAccepted) {
+    const firstApprover = approvalList[0]?.admin_name ?? 'Admin';
+    headline = `✅ <b>ОПЛАТА ПОДТВЕРЖДЕНА (${escapeHtml(firstApprover)}) · Заказ #${escapeHtml(
       shortOrderId(order.id),
     )}</b>`;
   }
@@ -3460,7 +3933,7 @@ function buildAdminReceiptCaptionHtml(
     `📲 <b>Отправил чек:</b> ${senderLabel}${captionNote}\n` +
     `💰 <b>Сумма к оплате: ${formatUzsTg(Number(order.total_uzs))}</b>\n\n` +
     `🛍 ${formatOrderItemsForTg(order.items, 6).replace(/\n/g, '\n')}\n\n` +
-    `🔐 <b>Проверка админами (${approvedCount}/${totalAdmins}):</b>\n` +
+    `🔐 <b>Проверка админами (${Math.min(approvedCount, REQUIRED_ADMIN_APPROVALS)}/${REQUIRED_ADMIN_APPROVALS} · достаточно 1 подтверждения):</b>\n` +
     statusLines.join('\n')
   );
 }
@@ -3488,7 +3961,7 @@ function buildCustomerQrInstructionHtml(order: OrderRow, lang: BotLang): string 
       `💳 QR biznes-karta: <code>${card}</code>\n` +
       `🆔 Buyurtma ID: <code>${escapeHtml(order.id)}</code>\n\n` +
       `Istalgan bank yoki to‘lov ilovasida (Click, Payme, Uzum, Paynet va b.) QR-kod orqali to‘lov qiling va <b>chek rasmini (skrinshot) yoki PDF-faylni shu chatga yuboring</b>.\n\n` +
-      `⏳ Barcha administratorlar chekni tasdiqlagach, buyurtma holati avtomatik «To‘langan»ga o‘zgaradi.`
+      `⏳ Administrator chekni tasdiqlagach, buyurtma holati avtomatik «To‘langan»ga o‘zgaradi.`
     );
   }
   if (lang === 'en') {
@@ -3498,7 +3971,7 @@ function buildCustomerQrInstructionHtml(order: OrderRow, lang: BotLang): string 
       `💳 QR Business Card: <code>${card}</code>\n` +
       `🆔 Order ID: <code>${escapeHtml(order.id)}</code>\n\n` +
       `Pay via Unified QR Code in any banking or payment app, then <b>send your receipt screenshot or PDF file directly into this chat</b>.\n\n` +
-      `⏳ Once all store admins confirm your receipt, your order will be marked as Paid automatically.`
+      `⏳ Once a store admin confirms your receipt, your order will be marked as Paid automatically.`
     );
   }
   return (
@@ -3507,7 +3980,7 @@ function buildCustomerQrInstructionHtml(order: OrderRow, lang: BotLang): string 
     `💳 Карта по QR: <code>${card}</code>\n` +
     `🆔 ID заказа: <code>${escapeHtml(order.id)}</code>\n\n` +
     `Оплатите по Единому QR-коду в любом банковском или платёжном приложении и <b>отправьте фото (скриншот) или PDF-файл чека прямо в этот чат</b>.\n\n` +
-    `⏳ Заказ перейдёт в статус «Оплачен», как только все администраторы подтвердят чек.`
+    `⏳ Заказ перейдёт в статус «Оплачен», как только администратор подтвердит чек.`
   );
 }
 
@@ -3759,16 +4232,10 @@ async function processReceiptForOrder(params: {
     await sendTelegramMessage(
       params.chatId,
       params.lang === 'uz'
-        ? `✅ <b>Buyurtma #${escapeHtml(shortId)} uchun chek qabul qilindi!</b>\n\nChek barcha administratorlarga (0/${
-            nextVerif.required_admin_ids.length
-          }) yuborildi. Tasdiqlangach sizga shu yerga xabar keladi.`
+        ? `✅ <b>Buyurtma #${escapeHtml(shortId)} uchun chek qabul qilindi!</b>\n\nChek administratorlarga (0/${REQUIRED_ADMIN_APPROVALS}) yuborildi. Tasdiqlangach sizga shu yerga xabar keladi.`
         : params.lang === 'en'
-        ? `✅ <b>Receipt received for Order #${escapeHtml(shortId)}!</b>\n\nForwarded to all store admins (0/${
-            nextVerif.required_admin_ids.length
-          } approved). You will be notified here once verified.`
-        : `✅ <b>Чек по заказу #${escapeHtml(shortId)} принят!</b>\n\nОн отправлен на проверку всем администраторам (0/${
-            nextVerif.required_admin_ids.length
-          }). Как только все подтвердят, мы сразу сообщим вам сюда.`,
+        ? `✅ <b>Receipt received for Order #${escapeHtml(shortId)}!</b>\n\nForwarded to store admins (0/${REQUIRED_ADMIN_APPROVALS} approved). You will be notified here once verified.`
+        : `✅ <b>Чек по заказу #${escapeHtml(shortId)} принят!</b>\n\nОн отправлен администраторам (0/${REQUIRED_ADMIN_APPROVALS}). Как только администратор подтвердит оплату, мы сразу сообщим вам сюда.`,
     );
   });
 }
@@ -3846,14 +4313,8 @@ async function handleAdminReceiptCallback(query: TgCallbackQuery): Promise<void>
       return;
     }
 
-    // Ensure admin is registered cleanly if required list omitted them
     if (!verif.required_admin_ids.includes(adminKey)) {
-      await answerCallbackQuery(
-        query.id,
-        '⚠️ Ваш ID не входит в список проверяющих для этого чека.',
-        true,
-      );
-      return;
+      verif.required_admin_ids.push(adminKey);
     }
 
     const shortId = shortOrderId(order.id);
@@ -3878,12 +4339,10 @@ async function handleAdminReceiptCallback(query: TgCallbackQuery): Promise<void>
         approved_at: new Date().toISOString(),
       };
 
-      const requiredIds = verif.required_admin_ids;
-      const approvedCount = requiredIds.filter((id) => Boolean(verif.approvals[id])).length;
-      const totalAdmins = requiredIds.length;
-      const allApproved = approvedCount >= totalAdmins && totalAdmins > 0;
+      const approvedCount = Object.keys(verif.approvals).length;
+      const isAccepted = approvedCount >= REQUIRED_ADMIN_APPROVALS;
 
-      if (allApproved) {
+      if (isAccepted) {
         const nowMs = Date.now();
         const nowIso = new Date(nowMs).toISOString();
         const updated = await transitionOrderFlexible(order.id, ['processing', 'pending'], {
@@ -3900,7 +4359,7 @@ async function handleAdminReceiptCallback(query: TgCallbackQuery): Promise<void>
 
         await answerCallbackQuery(
           query.id,
-          `🎉 Все админы подтвердили (${approvedCount}/${totalAdmins})! Заказ #${shortId} оплачен.`,
+          `🎉 Оплата подтверждена (${adminName})! Заказ #${shortId} принят.`,
           false,
         );
 
@@ -3918,16 +4377,15 @@ async function handleAdminReceiptCallback(query: TgCallbackQuery): Promise<void>
           await sendTelegramMessage(
             customerChatId,
             customerLang === 'uz'
-              ? `🎉 <b>Buyurtma #${escapeHtml(shortId)} uchun to‘lov tasdiqlandi!</b>\n\nBarcha administratorlar chekni tasdiqladi (${approvedCount}/${totalAdmins}). Tez orada buyurtmangizni yuboramiz!`
+              ? `🎉 <b>Buyurtma #${escapeHtml(shortId)} uchun to‘lov tasdiqlandi!</b>\n\nAdministrator chekni tasdiqladi (${escapeHtml(adminName)}). Tez orada buyurtmangizni yuboramiz!`
               : customerLang === 'en'
-              ? `🎉 <b>Payment for Order #${escapeHtml(shortId)} is confirmed!</b>\n\nAll admins verified your receipt (${approvedCount}/${totalAdmins}). We are preparing your order now!`
-              : `🎉 <b>Оплата заказа #${escapeHtml(shortId)} подтверждена!</b>\n\nВсе администраторы подтвердили ваш чек (${approvedCount}/${totalAdmins}). Мы уже собираем ваш заказ!`,
+              ? `🎉 <b>Payment for Order #${escapeHtml(shortId)} is confirmed!</b>\n\nAdmin verified your receipt (${escapeHtml(adminName)}). We are preparing your order now!`
+              : `🎉 <b>Оплата заказа #${escapeHtml(shortId)} подтверждена!</b>\n\nАдминистратор подтвердил ваш чек (${escapeHtml(adminName)}). Мы уже собираем ваш заказ!`,
           );
         }
         return;
       }
 
-      // Partial approval — keep status = 'processing' until ALL admins confirm
       await updateOrderResilient(order.id, {
         status: 'processing',
         admin_verifications: verif,
@@ -3935,7 +4393,7 @@ async function handleAdminReceiptCallback(query: TgCallbackQuery): Promise<void>
 
       await answerCallbackQuery(
         query.id,
-        `✅ Подтверждено (${approvedCount}/${totalAdmins}). Ожидаем остальных админов.`,
+        `✅ Подтверждено (${approvedCount}/${REQUIRED_ADMIN_APPROVALS}).`,
         false,
       );
 
@@ -4492,7 +4950,12 @@ async function extractVerifiedUser(req: Request): Promise<VerifiedUser | null> {
   return null;
 }
 
-/** Admin auth guard: allows verified admin Google token (email in ADMIN_EMAILS) or ADMIN_API_KEY, with brute-force lockout. */
+function isAdminEmailAddress(email?: string | null): boolean {
+  if (!email) return false;
+  return config.adminEmails.includes(email.trim().toLowerCase());
+}
+
+/** Admin auth guard: allows verified admin Google token (browser Bearer or Telegram-linked Google), or ADMIN_API_KEY, with brute-force lockout. */
 const requireAdmin: RequestHandler = (req, res, next) => {
   void (async () => {
     const ip = req.ip || req.socket.remoteAddress || 'unknown';
@@ -4517,22 +4980,20 @@ const requireAdmin: RequestHandler = (req, res, next) => {
       }
     }
 
-    // 2. Check verified Firebase ID token for authorized admin email
-    if (bearerToken) {
-      const verifiedUser = await verifyFirebaseIdToken(bearerToken);
-      if (
-        verifiedUser &&
-        verifiedUser.email &&
-        verifiedUser.emailVerified &&
-        config.adminEmails.includes(verifiedUser.email.toLowerCase())
-      ) {
-        failedAdminAuthMap.delete(ip);
-        next();
-        return;
-      }
+    // 2. Check verified Firebase ID token OR verified Telegram+Google-linked session for authorized admin email
+    const verifiedUser = await extractVerifiedUser(req);
+    if (
+      verifiedUser &&
+      verifiedUser.email &&
+      verifiedUser.emailVerified &&
+      isAdminEmailAddress(verifiedUser.email)
+    ) {
+      failedAdminAuthMap.delete(ip);
+      next();
+      return;
     }
 
-    // 3. Backwards compatibility only if neither ADMIN_API_KEY nor auth header is configured? Never bypass once adminEmails exists — require admin auth!
+    // 3. Reject unauthorized requests
     if (failedAdminAuthMap.size > 5000) failedAdminAuthMap.clear();
     if (!lockout || now > lockout.resetAt) {
       failedAdminAuthMap.set(ip, { fails: 1, resetAt: now + 15 * 60 * 1000 });
@@ -5249,6 +5710,7 @@ app.get(
         res.status(200).json({
           ok: true,
           linked: true,
+          isAdmin: isAdminEmailAddress(session.completed.email),
           ...session.completed,
         });
         return;
@@ -5261,6 +5723,7 @@ app.get(
       res.status(200).json({
         ok: true,
         linked: true,
+        isAdmin: isAdminEmailAddress(verifiedHeader.email),
         linkToken: linkHeader,
         googleUid: verifiedHeader.googleUid,
         email: verifiedHeader.email,
@@ -5275,6 +5738,7 @@ app.get(
       res.status(200).json({
         ok: true,
         linked: true,
+        isAdmin: isAdminEmailAddress(memLink.email),
         linkToken: memLink.linkToken,
         googleUid: memLink.googleUid,
         email: memLink.email,
@@ -5284,7 +5748,27 @@ app.get(
       return;
     }
 
-    res.status(200).json({ ok: true, linked: false });
+    res.status(200).json({ ok: true, linked: false, isAdmin: false });
+  }),
+);
+
+/** Returns backend-verified auth & admin status for the current session (browser Firebase or Telegram-linked Google). */
+app.get(
+  '/api/auth/me',
+  orderLookupLimiter,
+  asyncHandler(async (req, res) => {
+    const verifiedUser = await extractVerifiedUser(req);
+    const isAdmin = Boolean(
+      verifiedUser?.email &&
+        verifiedUser.emailVerified &&
+        isAdminEmailAddress(verifiedUser.email),
+    );
+    res.status(200).json({
+      ok: true,
+      authenticated: Boolean(verifiedUser),
+      email: verifiedUser?.email ?? null,
+      isAdmin,
+    });
   }),
 );
 

@@ -33,6 +33,7 @@ import { getLocalizedProductText, TRANSLATIONS, type Language } from './i18n/tra
 import {
   auth,
   checkIsAdminInFirestore,
+  isEmailAdmin,
   resolveGoogleRedirectResult,
   saveUserContactDoc,
   signInWithGoogle,
@@ -67,6 +68,7 @@ import {
   fetchAdminOrders,
   fetchAdminProducts,
   fetchAdminPromos,
+  fetchAuthMeApi,
   fetchMyOrdersApi,
   fetchOrderStatusApi,
   fetchPublishedProducts,
@@ -352,7 +354,7 @@ export default function App() {
               photoURL: prev?.provider === 'telegram' && prev.googleLinked ? prev.photoURL : undefined,
               phone: cached.phone || '',
               defaultAddress: cached.defaultAddress || '',
-              isAdmin: false,
+              isAdmin: prev?.provider === 'telegram' && prev.googleLinked ? prev.isAdmin : false,
               provider: 'telegram',
               googleLinked: prev?.provider === 'telegram' ? prev.googleLinked : false,
               googleUid: prev?.provider === 'telegram' ? prev.googleUid : undefined,
@@ -405,6 +407,7 @@ export default function App() {
           setStoredTgGoogleLinkToken(status.linkToken);
           void writeTgCloudStorage(TG_LINK_CLOUD_KEY, status.linkToken);
         }
+        const grantedAdmin = Boolean(status.isAdmin || isEmailAdmin(status.email, true));
         setUserProfile((prev) =>
           prev
             ? {
@@ -413,6 +416,7 @@ export default function App() {
                 googleLinked: true,
                 googleUid: status.googleUid ?? prev.googleUid,
                 photoURL: status.photoURL ?? prev.photoURL,
+                isAdmin: grantedAdmin,
               }
             : prev,
         );
@@ -426,6 +430,31 @@ export default function App() {
       cancelled = true;
     };
   }, [apiBaseUrl]);
+
+  // Sync admin status from backend ADMIN_EMAILS when signed in / linked with Google
+  useEffect(() => {
+    if (
+      apiBaseUrl === null ||
+      !userProfile ||
+      !userProfile.email ||
+      userProfile.isAdmin ||
+      (userProfile.provider !== 'google' && !userProfile.googleLinked)
+    ) {
+      return;
+    }
+    let cancelled = false;
+    void fetchAuthMeApi(apiBaseUrl)
+      .then((me) => {
+        if (cancelled || !me.isAdmin) return;
+        setUserProfile((prev) => (prev ? { ...prev, isAdmin: true } : prev));
+      })
+      .catch(() => {
+        // ignore silent admin check errors
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [apiBaseUrl, userProfile?.uid, userProfile?.email, userProfile?.googleLinked, userProfile?.isAdmin, userProfile?.provider]);
 
   // Poll backend while waiting for Telegram Mini App user to finish Google sign-in in browser
   useEffect(() => {
@@ -442,6 +471,7 @@ export default function App() {
           setStoredTgGoogleLinkToken(status.linkToken);
           void writeTgCloudStorage(TG_LINK_CLOUD_KEY, status.linkToken);
         }
+        const grantedAdmin = Boolean(status.isAdmin || isEmailAdmin(status.email, true));
         setUserProfile((prev) =>
           prev
             ? {
@@ -450,6 +480,7 @@ export default function App() {
                 googleLinked: true,
                 googleUid: status.googleUid ?? prev.googleUid,
                 photoURL: status.photoURL ?? prev.photoURL,
+                isAdmin: grantedAdmin,
               }
             : prev,
         );
@@ -666,9 +697,12 @@ export default function App() {
     setPendingTgAuth(null);
     setUserProfile((prev) =>
       prev && prev.provider === 'telegram'
-        ? { ...prev, email: '', googleLinked: false, googleUid: undefined }
+        ? { ...prev, email: '', googleLinked: false, googleUid: undefined, isAdmin: false }
         : prev,
     );
+    if (activeRoute === 'admin') {
+      setActiveRoute('storefront');
+    }
   };
 
   const handleCompleteExternalTgAuth = async (switchAccount = false) => {

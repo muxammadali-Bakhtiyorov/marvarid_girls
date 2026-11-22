@@ -583,6 +583,7 @@ export async function getTelegramGoogleLinkStatusApi(
   code?: string,
 ): Promise<{
   linked: boolean;
+  isAdmin?: boolean;
   linkToken?: string;
   email?: string;
   googleUid?: string;
@@ -592,12 +593,22 @@ export async function getTelegramGoogleLinkStatusApi(
   const qs = code ? `?code=${encodeURIComponent(code)}` : '';
   return requestJson<{
     linked: boolean;
+    isAdmin?: boolean;
     linkToken?: string;
     email?: string;
     googleUid?: string;
     displayName?: string;
     photoURL?: string;
   }>(baseUrl, `/api/auth/tg-link-status${qs}`);
+}
+
+export async function fetchAuthMeApi(
+  baseUrl: string,
+): Promise<{ authenticated: boolean; email: string | null; isAdmin: boolean }> {
+  return requestJson<{ authenticated: boolean; email: string | null; isAdmin: boolean }>(
+    baseUrl,
+    '/api/auth/me',
+  );
 }
 
 export async function completeTelegramGoogleLinkApi(

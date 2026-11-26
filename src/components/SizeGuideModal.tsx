@@ -33,7 +33,7 @@ export function SizeGuideModal({ lang, isOpen, onClose }: SizeGuideModalProps) {
       aria-labelledby="size-guide-title"
     >
       <div
-        className="bg-white rounded-2xl border border-zinc-200 max-w-xl w-full p-6 sm:p-8 shadow-xl space-y-6 mg-modal-enter"
+        className="bg-white rounded-2xl border border-zinc-200 max-w-xl w-full max-h-[90dvh] overflow-y-auto p-5 sm:p-8 shadow-xl space-y-5 sm:space-y-6 mg-modal-enter"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-start justify-between gap-4">
@@ -42,7 +42,7 @@ export function SizeGuideModal({ lang, isOpen, onClose }: SizeGuideModalProps) {
               <Ruler className="w-4 h-4" />
               <span>{t.sizeGuide.kicker}</span>
             </div>
-            <h2 id="size-guide-title" className="font-display text-2xl font-bold text-zinc-950">
+            <h2 id="size-guide-title" className="font-display text-xl sm:text-2xl font-bold text-zinc-950">
               {t.sizeGuide.title}
             </h2>
           </div>
@@ -50,7 +50,7 @@ export function SizeGuideModal({ lang, isOpen, onClose }: SizeGuideModalProps) {
             type="button"
             onClick={onClose}
             aria-label={t.sizeGuide.close}
-            className="p-2 rounded-lg text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100 transition-colors cursor-pointer"
+            className="w-11 h-11 inline-flex items-center justify-center rounded-lg text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100 transition-colors cursor-pointer shrink-0"
           >
             <X className="w-5 h-5" />
           </button>

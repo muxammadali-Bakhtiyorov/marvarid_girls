@@ -174,10 +174,10 @@ export function ProfileView({
   }
 
   return (
-    <div className="bg-zinc-50/60 min-h-[80vh] py-8 sm:py-10">
-      <div className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 space-y-8">
+    <div className="bg-zinc-50/60 min-h-[80vh] py-5 sm:py-10">
+      <div className="max-w-5xl mx-auto px-3.5 sm:px-6 lg:px-8 space-y-6 sm:space-y-8">
         {/* Account Header */}
-        <div className="bg-white border border-zinc-200 rounded-2xl p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div className="bg-white border border-zinc-200 rounded-2xl p-4 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div className="flex items-center gap-4 min-w-0">
             {user.photoURL ? (
               <img
@@ -320,7 +320,7 @@ export function ProfileView({
                   required
                   value={displayName}
                   onChange={(e) => setDisplayName(e.target.value)}
-                  className="w-full px-3 py-2.5 rounded-lg border border-zinc-200 text-sm focus:border-zinc-900 focus:outline-none"
+                  className="w-full min-h-[44px] px-3 py-2.5 rounded-lg border border-zinc-200 text-base sm:text-sm focus:border-zinc-900 focus:outline-none"
                 />
               </div>
 
@@ -337,7 +337,7 @@ export function ProfileView({
                   value={phone}
                   onChange={(e) => setPhone(e.target.value)}
                   placeholder="+998 90 123 45 67"
-                  className="w-full px-3 py-2.5 rounded-lg border border-zinc-200 text-sm font-mono focus:border-zinc-900 focus:outline-none"
+                  className="w-full min-h-[44px] px-3 py-2.5 rounded-lg border border-zinc-200 text-base sm:text-sm font-mono focus:border-zinc-900 focus:outline-none"
                 />
               </div>
 
@@ -351,7 +351,7 @@ export function ProfileView({
                 <button
                   type="button"
                   onClick={() => setIsMapPickerOpen(true)}
-                  className={`w-full py-2 px-3 rounded-xl border text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-all active:scale-[0.99] cursor-pointer ${
+                  className={`w-full min-h-[42px] py-2 px-3 rounded-xl border text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-all active:scale-[0.99] cursor-pointer ${
                     splitAddressAndMapsUrl(defaultAddress).mapsUrl
                       ? 'border-emerald-300 bg-emerald-50/70 text-emerald-800 hover:bg-emerald-50'
                       : 'border-rose-200 bg-rose-50/50 text-rose-700 hover:bg-rose-50 hover:border-rose-300'
@@ -370,7 +370,7 @@ export function ProfileView({
                   value={defaultAddress}
                   onChange={(e) => setDefaultAddress(e.target.value)}
                   placeholder={t.cart.addressPlaceholder}
-                  className="w-full px-3 py-2.5 rounded-lg border border-zinc-200 text-sm focus:border-zinc-900 focus:outline-none"
+                  className="w-full min-h-[44px] px-3 py-2.5 rounded-lg border border-zinc-200 text-base sm:text-sm focus:border-zinc-900 focus:outline-none"
                 />
               </div>
             </div>

@@ -97,16 +97,24 @@ export function readTgCloudStorage(key: string): Promise<string | null> {
       resolve(null);
       return;
     }
+    let settled = false;
+    const finish = (val: string | null) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      resolve(val);
+    };
+    const timer = window.setTimeout(() => finish(null), 5000);
     try {
       cs.getItem(key, (err, val) => {
         if (err || typeof val !== 'string' || val.trim() === '') {
-          resolve(null);
+          finish(null);
           return;
         }
-        resolve(val.trim());
+        finish(val.trim());
       });
     } catch {
-      resolve(null);
+      finish(null);
     }
   });
 }
@@ -118,14 +126,22 @@ export function writeTgCloudStorage(key: string, value: string): Promise<void> {
       resolve();
       return;
     }
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      resolve();
+    };
+    const timer = window.setTimeout(finish, 2000);
     try {
       if (value === '') {
-        cs.removeItem(key, () => resolve());
+        cs.removeItem(key, () => finish());
       } else {
-        cs.setItem(key, value, () => resolve());
+        cs.setItem(key, value, () => finish());
       }
     } catch {
-      resolve();
+      finish();
     }
   });
 }

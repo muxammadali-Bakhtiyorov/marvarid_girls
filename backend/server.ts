@@ -744,8 +744,15 @@ function smartExtractFields(
   const draft: PartialDraft = {};
   let working = text;
 
-  // 1. Extract PRICE FIRST so "180 ming" is consumed cleanly before parsing size numbers
-  const kPriceRe = /(\d+(?:[.,]\d+)?)\s*(?:к|k|тыс\.?|ming|минг)\b/i;
+  const PRICE_LABEL_SRC =
+    "(?:цена|стоимость|прайс|нарх[и]?|nar[hx]i|nar[hx]|baho(?:si)?|price)";
+  const CURRENCY_UNIT_SRC = "(?:сум|сўм|sum|so['‘’]?m|uzs)";
+
+  // 1. Extract PRICE FIRST so "180 ming" or "narhi 180000" is consumed cleanly before parsing sizes/title
+  const kPriceRe = new RegExp(
+    `(?:(?<![\\p{L}\\p{N}_])${PRICE_LABEL_SRC}\\s*[:=\\-–—]?\\s*)?(\\d+(?:[.,]\\d+)?)\\s*(?:к|k|тыс\\.?|ming|минг)(?![\\p{L}\\p{N}_])`,
+    'iu',
+  );
   const kMatch = working.match(kPriceRe);
   if (kMatch) {
     const num = Number(kMatch[1].replace(',', '.'));
@@ -754,8 +761,10 @@ function smartExtractFields(
       working = working.replace(kMatch[0], ' ');
     }
   } else {
-    const fullPriceRe =
-      /(?:цена|нархи|narxi|price)?\s*[:=\-]?\s*(\d{2,3}(?:[\s.,]\d{3})+|\d{5,8})\s*(?:сум|сўм|sum|so['‘’]?m|uzs)?\b/i;
+    const fullPriceRe = new RegExp(
+      `(?:(?<![\\p{L}\\p{N}_])${PRICE_LABEL_SRC}\\s*[:=\\-–—]?\\s*)?(\\d{2,3}(?:[\\s.,]\\d{3})+|\\d{5,8})(?:\\s*${CURRENCY_UNIT_SRC})?(?![\\p{L}\\p{N}_])`,
+      'iu',
+    );
     const fullMatch = working.match(fullPriceRe);
     if (fullMatch) {
       const digits = Number(fullMatch[1].replace(/[\s.,]/g, ''));
@@ -763,16 +772,29 @@ function smartExtractFields(
         draft.priceUzs = digits;
         working = working.replace(fullMatch[0], ' ');
       }
-    } else if (expectedField === 'priceUzs') {
-      const bareMatch = working.match(/\b(\d{2,8})\b/);
-      if (bareMatch) {
-        const val = Number(bareMatch[1]);
+    } else {
+      const labeledCompactPriceRe = new RegExp(
+        `(?<![\\p{L}\\p{N}_])${PRICE_LABEL_SRC}\\s*[:=\\-–—]?\\s*(\\d{2,3})(?!\\s*(?:-\\s*\\d|y(?![\\p{L}\\p{N}_])|лет(?![\\p{L}\\p{N}_])|yosh(?![\\p{L}\\p{N}_])|dona(?![\\p{L}\\p{N}_])|ta(?![\\p{L}\\p{N}_])|шт|pcs(?![\\p{L}\\p{N}_])))(?:\\s*${CURRENCY_UNIT_SRC})?(?![\\p{L}\\p{N}_])`,
+        'iu',
+      );
+      const compactMatch = working.match(labeledCompactPriceRe);
+      if (compactMatch) {
+        const val = Number(compactMatch[1]);
         if (val >= 10 && val <= 999) {
           draft.priceUzs = val * 1000;
-          working = working.replace(bareMatch[0], ' ');
-        } else if (val >= 5000 && val <= 50_000_000) {
-          draft.priceUzs = val;
-          working = working.replace(bareMatch[0], ' ');
+          working = working.replace(compactMatch[0], ' ');
+        }
+      } else if (expectedField === 'priceUzs') {
+        const bareMatch = working.match(/\b(\d{2,8})\b/);
+        if (bareMatch) {
+          const val = Number(bareMatch[1]);
+          if (val >= 10 && val <= 999) {
+            draft.priceUzs = val * 1000;
+            working = working.replace(bareMatch[0], ' ');
+          } else if (val >= 5000 && val <= 50_000_000) {
+            draft.priceUzs = val;
+            working = working.replace(bareMatch[0], ' ');
+          }
         }
       }
     }
@@ -847,16 +869,17 @@ function smartExtractFields(
     draft.category = inferredCategory;
   }
 
-  // 5. Clean remaining text for product title
+  // 5. Clean remaining text for product title (Unicode boundaries so Cyrillic & apostrophes strip properly)
   if (expectedField !== 'priceUzs' && expectedField !== 'ageSizes') {
+    const noiseWordsRe = new RegExp(
+      `(?<![\\p{L}\\p{N}_])(?:${PRICE_LABEL_SRC}|${CURRENCY_UNIT_SRC}|размеры|размер|razmer(?:i|lar)?|o['‘’]?lcham(?:i|lar)?|olcham(?:i|lar)?|soni|dona|ta|шт\\.?|штук|pcs|yosh|лет)(?![\\p{L}\\p{N}_])`,
+      'giu',
+    );
     const cleanedTitle = working
-      .replace(
-        /\b(?:цена|стоимость|нархи|narxi|price|сум|сўм|sum|so['‘’]?m|uzs|размеры|размер|dona|ta|шт\.?|штук|pcs|yosh|лет)\b/gi,
-        ' ',
-      )
+      .replace(noiseWordsRe, ' ')
       .replace(/[|]+/g, ' ')
       .replace(/\s+/g, ' ')
-      .replace(/^[\s,.:;\-–]+|[\s,.:;\-–]+$/g, '')
+      .replace(/^[\s,.:;\-–—]+|[\s,.:;\-–—]+$/g, '')
       .trim();
 
     if (cleanedTitle.length >= 2 && cleanedTitle.length <= 200) {
@@ -4607,6 +4630,13 @@ app.use((_req: Request, res: Response, next: NextFunction) => {
   next();
 });
 
+// Prevent mobile/WebView HTTP caching on dynamic admin & auth endpoints
+app.use(['/api/admin', '/api/auth', '/api/my'], (_req: Request, res: Response, next: NextFunction) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+  res.setHeader('Pragma', 'no-cache');
+  next();
+});
+
 const ALLOWED_CORS_ORIGINS = new Set<string>();
 if (config.allowedOrigin) {
   for (const item of config.allowedOrigin.split(',')) {
@@ -4718,7 +4748,7 @@ interface TgGoogleLinkSession {
   };
 }
 
-const TG_GOOGLE_LINK_TTL_SEC = 30 * 24 * 60 * 60;
+const TG_GOOGLE_LINK_TTL_SEC = 90 * 24 * 60 * 60;
 const tgGoogleLinkSessions = new Map<string, TgGoogleLinkSession>();
 const verifiedTgGoogleLinksByTgUid = new Map<
   string,
@@ -4731,6 +4761,120 @@ const verifiedTgGoogleLinksByTgUid = new Map<
     expiresAt: number;
   }
 >();
+
+interface StoredTgGoogleLink {
+  googleUid: string;
+  email: string;
+  displayName: string;
+  photoURL?: string;
+  linkToken: string;
+  expiresAt: number;
+}
+
+let tgGoogleLinksTableUnavailable = false;
+
+async function upsertTgGoogleLinkInSupabase(
+  tgUid: string,
+  record: StoredTgGoogleLink,
+): Promise<void> {
+  if (tgGoogleLinksTableUnavailable) return;
+  try {
+    const { error } = await supabase.from('telegram_google_links').upsert(
+      {
+        tg_uid: tgUid,
+        google_uid: record.googleUid,
+        email: record.email,
+        display_name: record.displayName,
+        photo_url: record.photoURL ?? null,
+        link_token: record.linkToken,
+        expires_at: new Date(record.expiresAt).toISOString(),
+        updated_at: new Date().toISOString(),
+      },
+      { onConflict: 'tg_uid' },
+    );
+    if (error && (error.code === '42P01' || error.code === 'PGRST205')) {
+      tgGoogleLinksTableUnavailable = true;
+    }
+  } catch {
+    // Non-fatal fallback to signed token + memory map
+  }
+}
+
+async function getTgGoogleLinkFromSupabase(tgUid: string): Promise<StoredTgGoogleLink | null> {
+  if (tgGoogleLinksTableUnavailable) return null;
+  try {
+    const { data, error } = await supabase
+      .from('telegram_google_links')
+      .select('google_uid,email,display_name,photo_url,link_token,expires_at')
+      .eq('tg_uid', tgUid)
+      .maybeSingle();
+
+    if (error) {
+      if (error.code === '42P01' || error.code === 'PGRST205') {
+        tgGoogleLinksTableUnavailable = true;
+      }
+      return null;
+    }
+    if (!data || typeof data.email !== 'string' || typeof data.google_uid !== 'string') {
+      return null;
+    }
+    const expiresAt = Date.parse(String(data.expires_at ?? ''));
+    if (Number.isFinite(expiresAt) && expiresAt <= Date.now()) {
+      return null;
+    }
+    const nowSec = Math.floor(Date.now() / 1000);
+    const displayName =
+      typeof data.display_name === 'string' && data.display_name.trim()
+        ? data.display_name.trim()
+        : data.email.split('@')[0] || 'Customer';
+    const photoURL =
+      typeof data.photo_url === 'string' && data.photo_url.startsWith('https://')
+        ? data.photo_url
+        : undefined;
+    const validExp = Number.isFinite(expiresAt)
+      ? expiresAt
+      : Date.now() + TG_GOOGLE_LINK_TTL_SEC * 1000;
+    const linkToken =
+      typeof data.link_token === 'string' && verifyTgGoogleLinkToken(data.link_token, tgUid)
+        ? data.link_token
+        : signTgGoogleLinkToken({
+            tgUid,
+            googleUid: data.google_uid,
+            email: data.email,
+            displayName,
+            ...(photoURL ? { photoURL } : {}),
+            iat: nowSec,
+            exp: Math.floor(validExp / 1000),
+          });
+    const record: StoredTgGoogleLink = {
+      googleUid: data.google_uid,
+      email: data.email,
+      displayName,
+      ...(photoURL ? { photoURL } : {}),
+      linkToken,
+      expiresAt: validExp,
+    };
+    verifiedTgGoogleLinksByTgUid.set(tgUid, record);
+    return record;
+  } catch {
+    return null;
+  }
+}
+
+async function deleteTgGoogleLinkFromSupabase(tgUid: string): Promise<void> {
+  if (tgGoogleLinksTableUnavailable) return;
+  try {
+    const { error } = await supabase
+      .from('telegram_google_links')
+      .delete()
+      .eq('tg_uid', tgUid);
+    if (error && (error.code === '42P01' || error.code === 'PGRST205')) {
+      tgGoogleLinksTableUnavailable = true;
+    }
+  } catch {
+    // Non-fatal
+  }
+}
 
 function getTgGoogleLinkSecret(): Buffer {
   return crypto
@@ -4935,6 +5079,16 @@ async function extractVerifiedUser(req: Request): Promise<VerifiedUser | null> {
         tgUser.googleUid = verifiedLink.googleUid;
         tgUser.email = verifiedLink.email;
         tgUser.emailVerified = true;
+        if (!verifiedTgGoogleLinksByTgUid.has(tgUser.uid)) {
+          verifiedTgGoogleLinksByTgUid.set(tgUser.uid, {
+            googleUid: verifiedLink.googleUid,
+            email: verifiedLink.email,
+            displayName: verifiedLink.displayName,
+            ...(verifiedLink.photoURL ? { photoURL: verifiedLink.photoURL } : {}),
+            linkToken: linkHeader,
+            expiresAt: verifiedLink.exp * 1000,
+          });
+        }
       } else {
         const memLink = verifiedTgGoogleLinksByTgUid.get(tgUser.uid);
         if (memLink && memLink.expiresAt > Date.now()) {
@@ -4942,6 +5096,14 @@ async function extractVerifiedUser(req: Request): Promise<VerifiedUser | null> {
           tgUser.googleUid = memLink.googleUid;
           tgUser.email = memLink.email;
           tgUser.emailVerified = true;
+        } else {
+          const dbLink = await getTgGoogleLinkFromSupabase(tgUser.uid);
+          if (dbLink) {
+            tgUser.googleLinked = true;
+            tgUser.googleUid = dbLink.googleUid;
+            tgUser.email = dbLink.email;
+            tgUser.emailVerified = true;
+          }
         }
       }
       return tgUser;
@@ -5677,10 +5839,12 @@ app.post(
     };
 
     if (verifiedTgGoogleLinksByTgUid.size > 10_000) verifiedTgGoogleLinksByTgUid.clear();
-    verifiedTgGoogleLinksByTgUid.set(session.tgUid, {
+    const linkRecord: StoredTgGoogleLink = {
       ...session.completed,
       expiresAt: Date.now() + TG_GOOGLE_LINK_TTL_SEC * 1000,
-    });
+    };
+    verifiedTgGoogleLinksByTgUid.set(session.tgUid, linkRecord);
+    void upsertTgGoogleLinkInSupabase(session.tgUid, linkRecord);
 
     res.status(200).json({
       ok: true,
@@ -5720,6 +5884,17 @@ app.get(
     const linkHeader = (req.header('x-telegram-google-link') ?? '').trim();
     const verifiedHeader = linkHeader ? verifyTgGoogleLinkToken(linkHeader, tgUser.uid) : null;
     if (verifiedHeader) {
+      const rehydrated: StoredTgGoogleLink = {
+        googleUid: verifiedHeader.googleUid,
+        email: verifiedHeader.email,
+        displayName: verifiedHeader.displayName,
+        ...(verifiedHeader.photoURL ? { photoURL: verifiedHeader.photoURL } : {}),
+        linkToken: linkHeader,
+        expiresAt: verifiedHeader.exp * 1000,
+      };
+      verifiedTgGoogleLinksByTgUid.set(tgUser.uid, rehydrated);
+      void upsertTgGoogleLinkInSupabase(tgUser.uid, rehydrated);
+
       res.status(200).json({
         ok: true,
         linked: true,
@@ -5744,6 +5919,21 @@ app.get(
         email: memLink.email,
         displayName: memLink.displayName,
         ...(memLink.photoURL ? { photoURL: memLink.photoURL } : {}),
+      });
+      return;
+    }
+
+    const dbLink = await getTgGoogleLinkFromSupabase(tgUser.uid);
+    if (dbLink) {
+      res.status(200).json({
+        ok: true,
+        linked: true,
+        isAdmin: isAdminEmailAddress(dbLink.email),
+        linkToken: dbLink.linkToken,
+        googleUid: dbLink.googleUid,
+        email: dbLink.email,
+        displayName: dbLink.displayName,
+        ...(dbLink.photoURL ? { photoURL: dbLink.photoURL } : {}),
       });
       return;
     }
@@ -5784,6 +5974,7 @@ app.post(
       return;
     }
     verifiedTgGoogleLinksByTgUid.delete(tgUser.uid);
+    await deleteTgGoogleLinkFromSupabase(tgUser.uid);
     res.status(200).json({ ok: true });
   }),
 );

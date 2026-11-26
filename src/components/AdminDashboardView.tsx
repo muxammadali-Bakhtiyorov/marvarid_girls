@@ -635,6 +635,7 @@ export function AdminDashboardView({
                       }`}
                     >
                       {statusLabel(st)}
+                      {st === 'draft' && analytics.draftCount > 0 ? ` (${analytics.draftCount})` : ''}
                     </button>
                   ))}
                 </div>

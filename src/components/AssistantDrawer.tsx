@@ -147,7 +147,7 @@ export function AssistantDrawer({
             type="button"
             onClick={onClose}
             aria-label={t.sizeGuide.close}
-            className="p-2 rounded-lg text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100 transition-colors cursor-pointer shrink-0"
+            className="w-11 h-11 inline-flex items-center justify-center rounded-lg text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100 transition-colors cursor-pointer shrink-0"
           >
             <X className="w-5 h-5" />
           </button>
@@ -244,22 +244,22 @@ export function AssistantDrawer({
         </div>
 
         {/* Input & Telegram Bot Link */}
-        <div className="border-t border-zinc-200 p-4 space-y-2.5 bg-white">
+        <div className="border-t border-zinc-200 p-4 pb-[max(1rem,env(safe-area-inset-bottom))] space-y-2.5 bg-white">
           <form onSubmit={handleSubmit} className="flex gap-2">
             <input
               type="text"
               value={input}
               onChange={(e) => setInput(e.target.value)}
               placeholder={t.assistant.placeholder}
-              className="flex-1 px-3 py-2.5 rounded-xl border border-zinc-200 text-sm focus:border-zinc-900 focus:outline-none"
+              className="flex-1 min-h-[44px] px-3 py-2.5 rounded-xl border border-zinc-200 text-base sm:text-sm focus:border-zinc-900 focus:outline-none"
             />
             <button
               type="submit"
               disabled={isSending || input.trim() === ''}
               aria-label={t.assistant.sendBtn}
-              className="px-4 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center gap-1.5 shrink-0 transition-all duration-150 active:scale-[0.98] cursor-pointer"
+              className="w-11 h-11 sm:w-auto sm:px-4 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 shrink-0 transition-all duration-150 active:scale-[0.98] cursor-pointer"
             >
-              <Send className="w-3.5 h-3.5" />
+              <Send className="w-4 h-4" />
             </button>
           </form>
 

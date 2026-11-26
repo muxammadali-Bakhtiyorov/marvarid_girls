@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   CheckCircle2,
@@ -63,6 +63,17 @@ export function ProductDetailView({
     }
   };
 
+  const mobileCarouselRef = useRef<HTMLDivElement | null>(null);
+
+  useLayoutEffect(() => {
+    window.scrollTo({ top: 0, left: 0, behavior: 'auto' });
+    document.documentElement.scrollTop = 0;
+    document.body.scrollTop = 0;
+    if (mobileCarouselRef.current) {
+      mobileCarouselRef.current.scrollTo({ left: 0, behavior: 'auto' });
+    }
+  }, [product.id]);
+
   useEffect(() => {
     setActiveImageIdx(0);
     const sizeKeys = Object.keys(product.ageSizes);
@@ -79,6 +90,14 @@ export function ProductDetailView({
     }
   }, [product]);
 
+  const handleSelectImage = (idx: number) => {
+    setActiveImageIdx(idx);
+    const el = mobileCarouselRef.current;
+    if (el && el.clientWidth > 0) {
+      el.scrollTo({ left: idx * el.clientWidth, behavior: 'smooth' });
+    }
+  };
+
   const localized = getLocalizedProductText(product.id, lang, {
     title: product.title,
     description: product.description || t.pdp.defaultDescription,
@@ -93,31 +112,68 @@ export function ProductDetailView({
     hasDiscount && product.originalPriceUzs ? product.originalPriceUzs - product.priceUzs : 0;
 
   return (
-    <div className="bg-white pb-24 lg:pb-14">
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-10 space-y-12">
+    <div className="bg-white pb-28 lg:pb-14">
+      <div className="max-w-7xl mx-auto px-3.5 sm:px-6 lg:px-8 py-3 sm:py-8 space-y-6 sm:space-y-10">
         {/* Breadcrumb */}
-        <nav aria-label="Breadcrumb" className="flex items-center gap-2 text-xs text-zinc-500">
+        <nav aria-label="Breadcrumb" className="flex items-center gap-2 text-xs text-zinc-500 overflow-hidden">
           <button
             type="button"
             onClick={onBack}
-            className="inline-flex items-center gap-1.5 font-semibold text-zinc-700 hover:text-rose-600 transition-colors cursor-pointer"
+            className="inline-flex items-center gap-1.5 min-h-[40px] pr-2 font-semibold text-zinc-800 hover:text-rose-600 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
-            <ArrowLeft className="w-3.5 h-3.5" />
+            <ArrowLeft className="w-4 h-4 shrink-0" />
             <span>{t.pdp.backToCatalog}</span>
           </button>
           <span aria-hidden="true">/</span>
-          <span>{categoryLabel(product.category)}</span>
+          <span className="whitespace-nowrap shrink-0">{categoryLabel(product.category)}</span>
           <span aria-hidden="true">/</span>
-          <span className="text-zinc-900 font-medium truncate max-w-[200px] sm:max-w-none">
+          <span className="text-zinc-900 font-medium truncate">
             {localized.title}
           </span>
         </nav>
 
         {/* Main 2-column PDP */}
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-12 items-start">
-          {/* Left: Gallery */}
-          <div className="lg:col-span-7 space-y-4">
-            <div className="aspect-[3/4] max-h-[680px] w-full rounded-2xl overflow-hidden bg-zinc-100 border border-zinc-200">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 lg:gap-12 items-start">
+          {/* Left: Gallery (Swipe carousel on mobile, large vertical viewer on desktop) */}
+          <div className="lg:col-span-7 space-y-3 sm:space-y-4">
+            {/* Mobile Swipe Carousel (< lg) */}
+            <div className="lg:hidden relative rounded-2xl overflow-hidden bg-zinc-100 border border-zinc-200">
+              <div
+                ref={mobileCarouselRef}
+                onScroll={(e) => {
+                  const el = e.currentTarget;
+                  if (el.clientWidth > 0) {
+                    const nextIdx = Math.round(el.scrollLeft / el.clientWidth);
+                    if (nextIdx !== activeImageIdx && nextIdx >= 0 && nextIdx < product.images.length) {
+                      setActiveImageIdx(nextIdx);
+                    }
+                  }
+                }}
+                className="flex overflow-x-auto snap-x snap-mandatory no-scrollbar"
+              >
+                {product.images.map((img, idx) => (
+                  <div
+                    key={`${product.id}-slide-${idx}`}
+                    className="w-full shrink-0 snap-center aspect-[4/5] max-h-[54vh] bg-zinc-100"
+                  >
+                    <SafeImage
+                      src={img}
+                      alt={`${localized.title} ${idx + 1}`}
+                      loading={idx === 0 ? 'eager' : 'lazy'}
+                      className="w-full h-full object-cover object-center"
+                    />
+                  </div>
+                ))}
+              </div>
+              {product.images.length > 1 && (
+                <div className="absolute bottom-2.5 right-2.5 px-2.5 py-1 rounded-lg bg-zinc-950/70 text-white text-[11px] font-mono font-semibold tabular-nums pointer-events-none">
+                  {activeImageIdx + 1} / {product.images.length}
+                </div>
+              )}
+            </div>
+
+            {/* Desktop Main Image (>= lg) */}
+            <div className="hidden lg:block aspect-[3/4] max-h-[680px] w-full rounded-2xl overflow-hidden bg-zinc-100 border border-zinc-200">
               <SafeImage
                 src={product.images[activeImageIdx] || product.images[0]}
                 alt={localized.title}
@@ -126,13 +182,13 @@ export function ProductDetailView({
             </div>
 
             {product.images.length > 1 && (
-              <div className="flex items-center gap-3">
+              <div className="flex items-center gap-2.5 sm:gap-3 overflow-x-auto no-scrollbar pb-0.5">
                 {product.images.map((img, idx) => (
                   <button
                     key={`${product.id}-thumb-${idx}`}
                     type="button"
-                    onClick={() => setActiveImageIdx(idx)}
-                    className={`w-20 aspect-[3/4] rounded-xl overflow-hidden border-2 transition-all duration-150 active:scale-95 cursor-pointer ${
+                    onClick={() => handleSelectImage(idx)}
+                    className={`w-16 sm:w-20 aspect-[3/4] rounded-xl overflow-hidden border-2 shrink-0 transition-all duration-150 active:scale-95 cursor-pointer ${
                       activeImageIdx === idx
                         ? 'border-rose-600 scale-[1.02]'
                         : 'border-zinc-200 opacity-70 hover:opacity-100'
@@ -346,11 +402,11 @@ export function ProductDetailView({
 
         {/* Related Outfits */}
         {relatedProducts.length > 0 && (
-          <section className="pt-10 border-t border-zinc-200 space-y-6">
-            <h2 className="font-display text-xl font-bold text-zinc-950">
+          <section className="pt-8 sm:pt-10 border-t border-zinc-200 space-y-4 sm:space-y-6">
+            <h2 className="font-display text-lg sm:text-xl font-bold text-zinc-950">
               {t.pdp.relatedTitle}
             </h2>
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-7">
+            <div className="grid grid-cols-2 lg:grid-cols-3 gap-3 sm:gap-6">
               {relatedProducts.slice(0, 3).map((item) => {
                 const relLoc = getLocalizedProductText(item.id, lang, {
                   title: item.title,
@@ -363,7 +419,7 @@ export function ProductDetailView({
                     key={item.id}
                     type="button"
                     onClick={() => onSelectProduct(item.id)}
-                    className="group text-left bg-white border border-zinc-200 rounded-2xl overflow-hidden hover:shadow-md transition-all cursor-pointer"
+                    className="group text-left bg-white border border-zinc-200 rounded-xl sm:rounded-2xl overflow-hidden hover:shadow-md transition-all cursor-pointer"
                   >
                     <div className="aspect-[3/4] bg-zinc-100 overflow-hidden">
                       <SafeImage
@@ -372,14 +428,14 @@ export function ProductDetailView({
                         className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-300"
                       />
                     </div>
-                    <div className="p-4 space-y-1">
-                      <div className="text-xs text-zinc-500 uppercase tracking-wider">
+                    <div className="p-2.5 sm:p-4 space-y-1">
+                      <div className="text-[10px] sm:text-xs text-zinc-500 uppercase tracking-wider truncate">
                         {categoryLabel(item.category)}
                       </div>
-                      <div className="text-sm font-semibold text-zinc-950 truncate">
+                      <div className="text-xs sm:text-sm font-semibold text-zinc-950 line-clamp-2">
                         {relLoc.title}
                       </div>
-                      <div className="text-sm font-bold text-zinc-950 tabular-nums">
+                      <div className="text-xs sm:text-sm font-bold text-zinc-950 tabular-nums">
                         {formatUZS(item.priceUzs, lang)}
                       </div>
                     </div>
@@ -392,7 +448,7 @@ export function ProductDetailView({
       </div>
 
       {/* Mobile Sticky Bottom Bar */}
-      <div className="lg:hidden fixed bottom-0 inset-x-0 z-30 bg-white border-t border-zinc-200 px-4 py-3 flex items-center justify-between gap-4">
+      <div className="lg:hidden fixed bottom-0 inset-x-0 z-30 bg-white/95 backdrop-blur-md border-t border-zinc-200 px-4 pt-2.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] shadow-[0_-6px_20px_rgba(0,0,0,0.06)] flex items-center justify-between gap-4">
         <div className="min-w-0">
           <div className="text-xs text-zinc-500 font-mono">{selectedSize}</div>
           <div className="text-sm font-bold text-zinc-950 tabular-nums truncate">
@@ -403,7 +459,7 @@ export function ProductDetailView({
           type="button"
           disabled={currentStock <= 0}
           onClick={() => onAddToBag(product.id, selectedSize)}
-          className={`px-5 py-2.5 min-h-[42px] rounded-lg text-sm font-semibold whitespace-nowrap shrink-0 transition-all duration-150 ${
+          className={`px-5 py-2.5 min-h-[46px] rounded-xl text-sm font-semibold whitespace-nowrap shrink-0 transition-all duration-150 ${
             currentStock > 0
               ? 'bg-rose-600 text-white hover:bg-rose-700 active:scale-[0.97] cursor-pointer'
               : 'bg-zinc-200 text-zinc-500 cursor-not-allowed'

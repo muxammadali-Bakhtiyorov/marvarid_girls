@@ -20,7 +20,113 @@ export const CONFIGURED_API_URL = (import.meta.env.VITE_API_URL ?? '')
   .replace(/\/+$/, '');
 
 const TG_GOOGLE_LINK_STORAGE_KEY = 'marvarid_tg_google_link_v1';
+const TG_GOOGLE_PROFILE_CACHE_KEY = 'marvarid_tg_google_profile_v1';
 let cachedTgGoogleLinkToken: string | null = null;
+
+export interface CachedTgGoogleProfile {
+  tgUid: string;
+  googleUid: string;
+  email: string;
+  displayName?: string;
+  photoURL?: string;
+  isAdmin: boolean;
+  exp: number;
+}
+
+export function decodeTgGoogleLinkTokenPayload(
+  token: string,
+  expectedTgUid?: string,
+): Omit<CachedTgGoogleProfile, 'isAdmin'> | null {
+  try {
+    const [encoded] = token.trim().split('.');
+    if (!encoded) return null;
+    const b64 = encoded.replace(/-/g, '+').replace(/_/g, '/');
+    const padLen = (4 - (b64.length % 4)) % 4;
+    const padded = b64 + '='.repeat(padLen);
+    const bin = atob(padded);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i += 1) {
+      bytes[i] = bin.charCodeAt(i);
+    }
+    const jsonStr = new TextDecoder().decode(bytes);
+    const parsed = JSON.parse(jsonStr) as Record<string, unknown>;
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (
+      typeof parsed.tgUid !== 'string' ||
+      typeof parsed.googleUid !== 'string' ||
+      typeof parsed.email !== 'string' ||
+      typeof parsed.exp !== 'number' ||
+      parsed.exp <= nowSec
+    ) {
+      return null;
+    }
+    if (expectedTgUid && parsed.tgUid !== expectedTgUid) {
+      return null;
+    }
+    return {
+      tgUid: parsed.tgUid,
+      googleUid: parsed.googleUid,
+      email: parsed.email,
+      ...(typeof parsed.displayName === 'string' && parsed.displayName.trim()
+        ? { displayName: parsed.displayName.trim() }
+        : {}),
+      ...(typeof parsed.photoURL === 'string' && parsed.photoURL.startsWith('https://')
+        ? { photoURL: parsed.photoURL }
+        : {}),
+      exp: parsed.exp,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function getCachedTgGoogleProfile(expectedTgUid?: string): CachedTgGoogleProfile | null {
+  try {
+    const raw = window.localStorage.getItem(TG_GOOGLE_PROFILE_CACHE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<CachedTgGoogleProfile>;
+      const nowSec = Math.floor(Date.now() / 1000);
+      if (
+        parsed &&
+        typeof parsed.tgUid === 'string' &&
+        (!expectedTgUid || parsed.tgUid === expectedTgUid) &&
+        typeof parsed.googleUid === 'string' &&
+        typeof parsed.email === 'string' &&
+        typeof parsed.exp === 'number' &&
+        parsed.exp > nowSec
+      ) {
+        return {
+          tgUid: parsed.tgUid,
+          googleUid: parsed.googleUid,
+          email: parsed.email,
+          ...(typeof parsed.displayName === 'string' ? { displayName: parsed.displayName } : {}),
+          ...(typeof parsed.photoURL === 'string' ? { photoURL: parsed.photoURL } : {}),
+          isAdmin: Boolean(parsed.isAdmin),
+          exp: parsed.exp,
+        };
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+  const token = getStoredTgGoogleLinkToken();
+  if (!token) return null;
+  const decoded = decodeTgGoogleLinkTokenPayload(token, expectedTgUid);
+  if (!decoded) return null;
+  return { ...decoded, isAdmin: false };
+}
+
+export function setCachedTgGoogleProfile(profile: CachedTgGoogleProfile | null): void {
+  try {
+    if (profile) {
+      window.localStorage.setItem(TG_GOOGLE_PROFILE_CACHE_KEY, JSON.stringify(profile));
+    } else {
+      window.localStorage.removeItem(TG_GOOGLE_PROFILE_CACHE_KEY);
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
 
 export function getStoredTgGoogleLinkToken(): string | null {
   if (cachedTgGoogleLinkToken) return cachedTgGoogleLinkToken;
@@ -40,6 +146,7 @@ export function setStoredTgGoogleLinkToken(token: string | null): void {
       window.localStorage.setItem(TG_GOOGLE_LINK_STORAGE_KEY, cachedTgGoogleLinkToken);
     } else {
       window.localStorage.removeItem(TG_GOOGLE_LINK_STORAGE_KEY);
+      window.localStorage.removeItem(TG_GOOGLE_PROFILE_CACHE_KEY);
     }
   } catch {
     // ignore storage errors
@@ -269,6 +376,7 @@ async function requestJson<T>(
   }
 
   const res = await fetch(`${baseUrl}${path}`, {
+    cache: 'no-store',
     ...options,
     headers,
   });
@@ -591,15 +699,29 @@ export async function getTelegramGoogleLinkStatusApi(
   photoURL?: string;
 }> {
   const qs = code ? `?code=${encodeURIComponent(code)}` : '';
-  return requestJson<{
-    linked: boolean;
-    isAdmin?: boolean;
-    linkToken?: string;
-    email?: string;
-    googleUid?: string;
-    displayName?: string;
-    photoURL?: string;
-  }>(baseUrl, `/api/auth/tg-link-status${qs}`);
+  const path = `/api/auth/tg-link-status${qs}`;
+  const maxAttempts = code ? 1 : 3;
+  let lastError: unknown;
+  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+    try {
+      return await requestJson<{
+        linked: boolean;
+        isAdmin?: boolean;
+        linkToken?: string;
+        email?: string;
+        googleUid?: string;
+        displayName?: string;
+        photoURL?: string;
+      }>(baseUrl, path);
+    } catch (err) {
+      lastError = err;
+      if (err instanceof AdminAuthError || attempt === maxAttempts - 1) {
+        throw err;
+      }
+      await new Promise((r) => window.setTimeout(r, 1500 * (attempt + 1)));
+    }
+  }
+  throw lastError;
 }
 
 export async function fetchAuthMeApi(

@@ -77,16 +77,16 @@ export function Navbar({
 
   return (
     <header className="sticky top-0 z-40 bg-white/95 backdrop-blur-md border-b border-zinc-200">
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-3 lg:gap-6">
-        {/* Zone 1: Single-line brand wordmark + Home return button */}
-        <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+      <div className="max-w-7xl mx-auto px-3.5 sm:px-6 lg:px-8 h-14 sm:h-16 flex items-center justify-between gap-2 sm:gap-3 lg:gap-6">
+        {/* Zone 1: Single-line brand wordmark + contextual Home return button */}
+        <div className="flex items-center gap-2 sm:gap-3 min-w-0">
           <button
             type="button"
             onClick={() => {
               setMobileMenuOpen(false);
               onNavigateStorefront('All');
             }}
-            className="font-display text-lg sm:text-xl font-extrabold tracking-tight text-zinc-900 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-600 rounded"
+            className="font-display text-base sm:text-xl font-extrabold tracking-tight text-zinc-900 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-600 rounded py-1"
           >
             Marvarid <span className="text-rose-600">Girls</span>
           </button>
@@ -99,7 +99,9 @@ export function Navbar({
             }}
             aria-label={t.nav.home}
             title={t.nav.home}
-            className={`inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 min-h-[36px] rounded-lg border text-xs sm:text-sm font-semibold whitespace-nowrap shrink-0 transition-all duration-150 active:scale-[0.97] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-600 ${
+            className={`${
+              activeRoute === 'storefront' ? 'hidden sm:inline-flex' : 'inline-flex'
+            } items-center gap-1.5 px-2.5 sm:px-3 py-1.5 min-h-[36px] rounded-lg border text-xs sm:text-sm font-semibold whitespace-nowrap shrink-0 transition-all duration-150 active:scale-[0.97] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-600 ${
               activeRoute === 'storefront'
                 ? 'border-zinc-200 bg-zinc-100/80 text-zinc-700 hover:border-zinc-400 hover:text-zinc-950'
                 : 'border-rose-300 bg-rose-50 text-rose-700 hover:bg-rose-100'
@@ -166,7 +168,7 @@ export function Navbar({
               onOpenAssistant();
             }}
             aria-label={t.nav.assistant}
-            className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 min-h-[40px] rounded-lg border border-zinc-200 bg-white hover:border-rose-400 hover:text-rose-600 text-zinc-800 text-xs sm:text-sm font-semibold whitespace-nowrap shrink-0 transition-all duration-150 active:scale-[0.97] cursor-pointer"
+            className="inline-flex items-center justify-center gap-1.5 w-10 h-10 sm:w-auto sm:px-3 sm:py-2 rounded-lg border border-zinc-200 bg-white hover:border-rose-400 hover:text-rose-600 text-zinc-800 text-xs sm:text-sm font-semibold whitespace-nowrap shrink-0 transition-all duration-150 active:scale-[0.97] cursor-pointer"
           >
             <Sparkles className="w-4 h-4 text-rose-600 shrink-0" />
             <span className="hidden md:inline">{t.nav.assistant}</span>
@@ -179,14 +181,14 @@ export function Navbar({
               onNavigateProfile();
             }}
             aria-label={user ? t.nav.profile : t.nav.signIn}
-            className={`hidden sm:inline-flex items-center gap-1.5 px-3 py-2 min-h-[40px] rounded-lg border text-xs sm:text-sm font-semibold whitespace-nowrap shrink-0 transition-all duration-150 active:scale-[0.97] cursor-pointer ${
+            className={`inline-flex items-center justify-center gap-1.5 w-10 h-10 sm:w-auto sm:px-3 sm:py-2 rounded-lg border text-xs sm:text-sm font-semibold whitespace-nowrap shrink-0 transition-all duration-150 active:scale-[0.97] cursor-pointer ${
               activeRoute === 'profile'
                 ? 'border-rose-600 bg-rose-50 text-rose-700'
                 : 'border-zinc-200 bg-white hover:border-zinc-900 text-zinc-800'
             }`}
           >
             <UserRound className="w-4 h-4 shrink-0" />
-            <span className="max-w-[110px] truncate">
+            <span className="hidden sm:inline max-w-[110px] truncate">
               {user ? user.displayName.split(' ')[0] || t.nav.profile : t.nav.signIn}
             </span>
           </button>
@@ -198,9 +200,9 @@ export function Navbar({
               onOpenBag();
             }}
             aria-label={`${t.nav.bag} (${bagCount})`}
-            className="inline-flex items-center gap-2 px-3 sm:px-4 py-2 min-h-[40px] rounded-lg bg-zinc-900 hover:bg-rose-600 text-white text-sm font-semibold whitespace-nowrap shrink-0 transition-all duration-150 active:scale-[0.97] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-600 focus-visible:ring-offset-2"
+            className="inline-flex items-center justify-center gap-1.5 sm:gap-2 px-2.5 sm:px-4 h-10 rounded-lg bg-zinc-900 hover:bg-rose-600 text-white text-sm font-semibold whitespace-nowrap shrink-0 transition-all duration-150 active:scale-[0.97] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-600 focus-visible:ring-offset-2"
           >
-            <ShoppingBag className="w-4 h-4" strokeWidth={2} />
+            <ShoppingBag className="w-4 h-4 shrink-0" strokeWidth={2} />
             <span className="hidden sm:inline">{t.nav.bag}</span>
             <span className="tabular-nums bg-amber-300 text-zinc-950 px-1.5 py-0.5 rounded text-xs font-bold leading-none">
               {bagCount}
@@ -212,7 +214,7 @@ export function Navbar({
             onClick={() => setMobileMenuOpen((prev) => !prev)}
             aria-expanded={mobileMenuOpen}
             aria-label={mobileMenuOpen ? t.nav.closeMenu : t.nav.menu}
-            className="lg:hidden inline-flex items-center justify-center w-10 h-10 rounded-lg border border-zinc-200 bg-white hover:border-zinc-900 text-zinc-800 transition-colors cursor-pointer"
+            className="lg:hidden inline-flex items-center justify-center w-10 h-10 rounded-lg border border-zinc-200 bg-white hover:border-zinc-900 text-zinc-800 transition-colors cursor-pointer shrink-0"
           >
             {mobileMenuOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
           </button>
@@ -221,7 +223,7 @@ export function Navbar({
 
       {/* Mobile Slide-down Menu Drawer */}
       {mobileMenuOpen && (
-        <div className="lg:hidden border-t border-zinc-200 bg-white px-4 py-4 space-y-4 shadow-lg mg-slide-down">
+        <div className="lg:hidden border-t border-zinc-200 bg-white px-4 py-4 pb-6 space-y-4 shadow-lg max-h-[calc(100dvh-3.5rem)] overflow-y-auto mg-slide-down">
           <div className="space-y-2">
             <div className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
               {t.nav.categoriesHeading}

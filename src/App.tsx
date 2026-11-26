@@ -3,11 +3,12 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { CheckCircle2, AlertCircle } from 'lucide-react';
 import type { User } from 'firebase/auth';
 import { Footer } from './components/Footer';
 import { Navbar, type ActiveRoute } from './components/Navbar';
+import { ProductDetailView } from './components/ProductDetailView';
 import { StorefrontView } from './components/StorefrontView';
 import { INITIAL_ORDERS, INITIAL_PRODUCTS, INITIAL_PROMOS } from './data/initialStoreData';
 
@@ -19,9 +20,6 @@ const AssistantDrawer = lazy(() =>
 );
 const CartDrawer = lazy(() =>
   import('./components/CartDrawer').then((m) => ({ default: m.CartDrawer })),
-);
-const ProductDetailView = lazy(() =>
-  import('./components/ProductDetailView').then((m) => ({ default: m.ProductDetailView })),
 );
 const ProfileView = lazy(() =>
   import('./components/ProfileView').then((m) => ({ default: m.ProfileView })),
@@ -63,6 +61,7 @@ import {
   completeTelegramGoogleLinkApi,
   createAdminPromo,
   createOrderApi,
+  decodeTgGoogleLinkTokenPayload,
   deleteAdminProduct,
   fetchActivePromos,
   fetchAdminOrders,
@@ -72,10 +71,12 @@ import {
   fetchMyOrdersApi,
   fetchOrderStatusApi,
   fetchPublishedProducts,
+  getCachedTgGoogleProfile,
   getStoredTgGoogleLinkToken,
   getTelegramGoogleLinkStatusApi,
   probeSameOriginProducts,
   sellOfflineAdminProduct,
+  setCachedTgGoogleProfile,
   setStoredTgGoogleLinkToken,
   startTelegramGoogleLinkApi,
   toggleAdminPromo,
@@ -309,6 +310,22 @@ export default function App() {
     }
   }, [lang]);
 
+  // Keep canonical & og:url in sync with the active origin/pathname for SEO
+  useEffect(() => {
+    const canonicalUrl = `${window.location.origin}${window.location.pathname}`;
+    let canonicalLink = document.head.querySelector<HTMLLinkElement>('link[rel="canonical"]');
+    if (!canonicalLink) {
+      canonicalLink = document.createElement('link');
+      canonicalLink.rel = 'canonical';
+      document.head.appendChild(canonicalLink);
+    }
+    canonicalLink.href = canonicalUrl;
+    const ogUrl = document.head.querySelector<HTMLMetaElement>('meta[property="og:url"]');
+    if (ogUrl) {
+      ogUrl.content = canonicalUrl;
+    }
+  }, [activeRoute, selectedProductId]);
+
   const showToast = useCallback((message: string, tone: 'success' | 'error' = 'success') => {
     setToast({ message, tone });
     window.setTimeout(() => {
@@ -324,16 +341,28 @@ export default function App() {
     if (isTelegramMiniApp()) {
       const tgUser = getTelegramUser();
       if (tgUser) {
+        const tgUid = `tg:${tgUser.id}`;
         const cached = getCachedContact();
+        const cachedTgGoogle = getCachedTgGoogleProfile(tgUid);
         const fullName = [tgUser.first_name, tgUser.last_name].filter(Boolean).join(' ').trim();
         setUserProfile({
-          uid: `tg:${tgUser.id}`,
-          displayName: cached.displayName || fullName || tgUser.username || 'Telegram Customer',
-          email: '',
+          uid: tgUid,
+          displayName:
+            cached.displayName ||
+            cachedTgGoogle?.displayName ||
+            fullName ||
+            tgUser.username ||
+            'Telegram Customer',
+          email: cachedTgGoogle?.email ?? '',
+          photoURL: cachedTgGoogle?.photoURL,
           phone: cached.phone || '',
           defaultAddress: cached.defaultAddress || '',
-          isAdmin: false,
+          isAdmin: cachedTgGoogle
+            ? Boolean(cachedTgGoogle.isAdmin || isEmailAdmin(cachedTgGoogle.email, true))
+            : false,
           provider: 'telegram',
+          googleLinked: Boolean(cachedTgGoogle),
+          googleUid: cachedTgGoogle?.googleUid,
         });
       }
     }
@@ -345,20 +374,48 @@ export default function App() {
         if (isTelegramMiniApp()) {
           const tgUser = getTelegramUser();
           if (tgUser) {
+            const tgUid = `tg:${tgUser.id}`;
             const cached = getCachedContact();
+            const cachedTgGoogle = getCachedTgGoogleProfile(tgUid);
             const fullName = [tgUser.first_name, tgUser.last_name].filter(Boolean).join(' ').trim();
-            setUserProfile((prev) => ({
-              uid: `tg:${tgUser.id}`,
-              displayName: cached.displayName || fullName || tgUser.username || 'Telegram Customer',
-              email: prev?.provider === 'telegram' && prev.googleLinked ? prev.email : '',
-              photoURL: prev?.provider === 'telegram' && prev.googleLinked ? prev.photoURL : undefined,
-              phone: cached.phone || '',
-              defaultAddress: cached.defaultAddress || '',
-              isAdmin: prev?.provider === 'telegram' && prev.googleLinked ? prev.isAdmin : false,
-              provider: 'telegram',
-              googleLinked: prev?.provider === 'telegram' ? prev.googleLinked : false,
-              googleUid: prev?.provider === 'telegram' ? prev.googleUid : undefined,
-            }));
+            setUserProfile((prev) => {
+              const linked =
+                prev?.provider === 'telegram' && prev.googleLinked
+                  ? true
+                  : Boolean(cachedTgGoogle);
+              const linkedEmail =
+                prev?.provider === 'telegram' && prev.googleLinked
+                  ? prev.email
+                  : cachedTgGoogle?.email ?? '';
+              return {
+                uid: tgUid,
+                displayName:
+                  cached.displayName ||
+                  cachedTgGoogle?.displayName ||
+                  fullName ||
+                  tgUser.username ||
+                  'Telegram Customer',
+                email: linkedEmail,
+                photoURL:
+                  prev?.provider === 'telegram' && prev.googleLinked
+                    ? prev.photoURL
+                    : cachedTgGoogle?.photoURL,
+                phone: cached.phone || '',
+                defaultAddress: cached.defaultAddress || '',
+                isAdmin:
+                  prev?.provider === 'telegram' && prev.googleLinked
+                    ? prev.isAdmin
+                    : cachedTgGoogle
+                    ? Boolean(cachedTgGoogle.isAdmin || isEmailAdmin(cachedTgGoogle.email, true))
+                    : false,
+                provider: 'telegram',
+                googleLinked: linked,
+                googleUid:
+                  prev?.provider === 'telegram' && prev.googleUid
+                    ? prev.googleUid
+                    : cachedTgGoogle?.googleUid,
+              };
+            });
             return;
           }
         }
@@ -392,42 +449,110 @@ export default function App() {
   useEffect(() => {
     if (!isTelegramMiniApp() || apiBaseUrl === null) return;
     let cancelled = false;
+    let running = false;
 
     async function hydrateTelegramGoogleLink() {
-      if (!getStoredTgGoogleLinkToken()) {
-        const cloudToken = await readTgCloudStorage(TG_LINK_CLOUD_KEY);
-        if (cloudToken && !cancelled) {
-          setStoredTgGoogleLinkToken(cloudToken);
-        }
-      }
+      if (running) return;
+      running = true;
       try {
-        const status = await getTelegramGoogleLinkStatusApi(apiBaseUrl ?? '');
-        if (cancelled || !status.linked || !status.email) return;
-        if (status.linkToken) {
-          setStoredTgGoogleLinkToken(status.linkToken);
-          void writeTgCloudStorage(TG_LINK_CLOUD_KEY, status.linkToken);
+        const tgUser = getTelegramUser();
+        const tgUid = tgUser ? `tg:${tgUser.id}` : undefined;
+
+        const localToken = getStoredTgGoogleLinkToken();
+        const localPayload = localToken
+          ? decodeTgGoogleLinkTokenPayload(localToken, tgUid)
+          : null;
+
+        // Always consult CloudStorage if localStorage was wiped or missing a valid token
+        if (!localPayload) {
+          const cloudToken = await readTgCloudStorage(TG_LINK_CLOUD_KEY);
+          if (cloudToken && !cancelled) {
+            const cloudPayload = decodeTgGoogleLinkTokenPayload(cloudToken, tgUid);
+            if (cloudPayload) {
+              setStoredTgGoogleLinkToken(cloudToken);
+              setCachedTgGoogleProfile({
+                ...cloudPayload,
+                isAdmin: isEmailAdmin(cloudPayload.email, true),
+              });
+              setUserProfile((prev) =>
+                prev
+                  ? {
+                      ...prev,
+                      email: cloudPayload.email,
+                      googleLinked: true,
+                      googleUid: cloudPayload.googleUid,
+                      photoURL: cloudPayload.photoURL ?? prev.photoURL,
+                      isAdmin: prev.isAdmin || isEmailAdmin(cloudPayload.email, true),
+                    }
+                  : prev,
+              );
+            }
+          }
         }
-        const grantedAdmin = Boolean(status.isAdmin || isEmailAdmin(status.email, true));
-        setUserProfile((prev) =>
-          prev
-            ? {
-                ...prev,
-                email: status.email ?? prev.email,
-                googleLinked: true,
-                googleUid: status.googleUid ?? prev.googleUid,
-                photoURL: status.photoURL ?? prev.photoURL,
-                isAdmin: grantedAdmin,
-              }
-            : prev,
-        );
+
+        const hadTokenBeforeCheck = Boolean(getStoredTgGoogleLinkToken());
+        const status = await getTelegramGoogleLinkStatusApi(apiBaseUrl ?? '');
+        if (cancelled) return;
+
+        if (status.linked && status.email) {
+          const finalToken = status.linkToken ?? getStoredTgGoogleLinkToken();
+          if (finalToken) {
+            setStoredTgGoogleLinkToken(finalToken);
+            void writeTgCloudStorage(TG_LINK_CLOUD_KEY, finalToken);
+          }
+          const grantedAdmin = Boolean(status.isAdmin || isEmailAdmin(status.email, true));
+          const decoded = finalToken ? decodeTgGoogleLinkTokenPayload(finalToken, tgUid) : null;
+          setCachedTgGoogleProfile({
+            tgUid: tgUid ?? decoded?.tgUid ?? '',
+            googleUid: status.googleUid ?? decoded?.googleUid ?? '',
+            email: status.email,
+            displayName: status.displayName ?? decoded?.displayName,
+            photoURL: status.photoURL ?? decoded?.photoURL,
+            isAdmin: grantedAdmin,
+            exp: decoded?.exp ?? Math.floor(Date.now() / 1000) + 90 * 24 * 60 * 60,
+          });
+          setUserProfile((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  email: status.email ?? prev.email,
+                  googleLinked: true,
+                  googleUid: status.googleUid ?? prev.googleUid,
+                  photoURL: status.photoURL ?? prev.photoURL,
+                  isAdmin: grantedAdmin,
+                }
+              : prev,
+          );
+        } else if (hadTokenBeforeCheck) {
+          // Server explicitly rejected our sent link token (expired/invalid) -> clear stale cache
+          setStoredTgGoogleLinkToken(null);
+          setCachedTgGoogleProfile(null);
+          void writeTgCloudStorage(TG_LINK_CLOUD_KEY, '');
+        }
       } catch {
-        // ignore initial status check error
+        // Keep any valid locally cached link during transient cold-start/network errors
+      } finally {
+        running = false;
       }
     }
 
     void hydrateTelegramGoogleLink();
+
+    const onResume = () => {
+      if (document.visibilityState === 'visible') {
+        void hydrateTelegramGoogleLink();
+      }
+    };
+    window.addEventListener('focus', onResume);
+    document.addEventListener('visibilitychange', onResume);
+    const wa = getTelegramWebApp();
+    wa?.onEvent?.('activated', onResume);
+
     return () => {
       cancelled = true;
+      window.removeEventListener('focus', onResume);
+      document.removeEventListener('visibilitychange', onResume);
+      wa?.offEvent?.('activated', onResume);
     };
   }, [apiBaseUrl]);
 
@@ -472,6 +597,20 @@ export default function App() {
           void writeTgCloudStorage(TG_LINK_CLOUD_KEY, status.linkToken);
         }
         const grantedAdmin = Boolean(status.isAdmin || isEmailAdmin(status.email, true));
+        const decoded = status.linkToken
+          ? decodeTgGoogleLinkTokenPayload(status.linkToken)
+          : null;
+        if (decoded || status.googleUid) {
+          setCachedTgGoogleProfile({
+            tgUid: decoded?.tgUid ?? '',
+            googleUid: status.googleUid ?? decoded?.googleUid ?? '',
+            email: status.email,
+            displayName: status.displayName ?? decoded?.displayName,
+            photoURL: status.photoURL ?? decoded?.photoURL,
+            isAdmin: grantedAdmin,
+            exp: decoded?.exp ?? Math.floor(Date.now() / 1000) + 30 * 24 * 60 * 60,
+          });
+        }
         setUserProfile((prev) =>
           prev
             ? {
@@ -614,12 +753,45 @@ export default function App() {
     [lang, showToast],
   );
 
-  // Sync admin data whenever entering Admin route in live mode
+  // Sync admin data whenever entering Admin route in live mode, on resume, and periodically
   useEffect(() => {
-    if (activeRoute === 'admin' && apiBaseUrl !== null) {
-      void syncAdminData(apiBaseUrl, adminKey);
-    }
-  }, [activeRoute, apiBaseUrl, adminKey, userProfile?.uid, userProfile?.isAdmin, syncAdminData]);
+    if (activeRoute !== 'admin' || apiBaseUrl === null) return;
+    const targetApiBase = apiBaseUrl;
+    void syncAdminData(targetApiBase, adminKey);
+
+    const onAdminFocus = () => {
+      if (document.visibilityState === 'visible') {
+        void syncAdminData(targetApiBase, adminKey);
+      }
+    };
+    window.addEventListener('focus', onAdminFocus);
+    document.addEventListener('visibilitychange', onAdminFocus);
+    const wa = getTelegramWebApp();
+    wa?.onEvent?.('activated', onAdminFocus);
+
+    const pollTimer = window.setInterval(() => {
+      if (document.visibilityState === 'visible' && !needsAdminKey) {
+        void syncAdminData(targetApiBase, adminKey);
+      }
+    }, 20_000);
+
+    return () => {
+      window.clearInterval(pollTimer);
+      window.removeEventListener('focus', onAdminFocus);
+      document.removeEventListener('visibilitychange', onAdminFocus);
+      wa?.offEvent?.('activated', onAdminFocus);
+    };
+  }, [
+    activeRoute,
+    apiBaseUrl,
+    adminKey,
+    needsAdminKey,
+    userProfile?.uid,
+    userProfile?.isAdmin,
+    userProfile?.googleLinked,
+    userProfile?.email,
+    syncAdminData,
+  ]);
 
   const refreshMyOrders = useCallback(async () => {
     if (!userProfile) {
@@ -837,22 +1009,38 @@ export default function App() {
 
   const bagCount = cart.reduce((sum, item) => sum + item.quantity, 0);
 
+  const scrollToTopInstant = useCallback(() => {
+    if (typeof window === 'undefined') return;
+    window.scrollTo({ top: 0, left: 0, behavior: 'auto' });
+    document.documentElement.scrollTop = 0;
+    document.body.scrollTop = 0;
+  }, []);
+
+  // Guarantee top-of-page scroll position after route or product changes (prevents mobile WebView footer anchoring)
+  useLayoutEffect(() => {
+    scrollToTopInstant();
+    const rafId = window.requestAnimationFrame(() => {
+      scrollToTopInstant();
+    });
+    return () => window.cancelAnimationFrame(rafId);
+  }, [activeRoute, selectedProductId, scrollToTopInstant]);
+
   // Navigation handlers
   const handleNavigateStorefront = (category?: CategoryFilter) => {
     if (category) setSelectedCategory(category);
     setActiveRoute('storefront');
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    scrollToTopInstant();
   };
 
   const handleOpenProduct = (productId: string) => {
     setSelectedProductId(productId);
     setActiveRoute('pdp');
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    scrollToTopInstant();
   };
 
   const handleNavigateProfile = () => {
     setActiveRoute('profile');
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    scrollToTopInstant();
   };
 
   const handleNavigateAdmin = () => {
@@ -860,7 +1048,7 @@ export default function App() {
       setNeedsAdminKey(true);
     }
     setActiveRoute('admin');
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    scrollToTopInstant();
   };
 
   const handleOpenAssistant = (product?: Product | null) => {
@@ -1509,8 +1697,8 @@ export default function App() {
         onOpenAssistant={() => handleOpenAssistant(null)}
       />
 
-      <main className="flex-1">
-        <div key={activeRoute} className="mg-view-enter">
+      <main className="flex-1 mg-no-anchor">
+        <div key={`${activeRoute}-${activeRoute === 'pdp' ? selectedProductId : ''}`} className="mg-view-enter mg-no-anchor">
         {activeRoute === 'storefront' && (
           <StorefrontView
             lang={lang}
@@ -1530,18 +1718,16 @@ export default function App() {
         )}
 
         {activeRoute === 'pdp' && activeProduct && (
-          <Suspense fallback={<div className="py-24 text-center text-xs text-zinc-400">...</div>}>
-            <ProductDetailView
-              lang={lang}
-              product={activeProduct}
-              relatedProducts={relatedProducts}
-              onBack={() => handleNavigateStorefront()}
-              onAddToBag={handleAddToBag}
-              onOpenSizeGuide={() => setIsSizeGuideOpen(true)}
-              onSelectProduct={handleOpenProduct}
-              onAskAi={(prod) => handleOpenAssistant(prod)}
-            />
-          </Suspense>
+          <ProductDetailView
+            lang={lang}
+            product={activeProduct}
+            relatedProducts={relatedProducts}
+            onBack={() => handleNavigateStorefront()}
+            onAddToBag={handleAddToBag}
+            onOpenSizeGuide={() => setIsSizeGuideOpen(true)}
+            onSelectProduct={handleOpenProduct}
+            onAskAi={(prod) => handleOpenAssistant(prod)}
+          />
         )}
 
         {activeRoute === 'profile' && (
@@ -1694,7 +1880,7 @@ export default function App() {
         <div
           role="status"
           aria-live="polite"
-          className="fixed bottom-5 right-5 z-[60] max-w-sm mg-toast-enter"
+          className="fixed bottom-20 inset-x-4 sm:inset-x-auto sm:bottom-5 sm:right-5 z-[60] sm:max-w-sm mg-toast-enter pointer-events-none"
         >
           <div
             className={`px-4 py-3 rounded-xl shadow-lg border text-xs font-semibold flex items-center gap-2 ${

@@ -47,9 +47,9 @@ export function Footer({
 
   return (
     <footer className="bg-white border-t border-zinc-200">
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-12">
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-8 text-sm">
-          <div className="space-y-2.5">
+      <div className="max-w-7xl mx-auto px-3.5 sm:px-6 lg:px-8 py-8 sm:py-12">
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-6 sm:gap-8 text-sm">
+          <div className="col-span-2 lg:col-span-1 space-y-2.5">
             <div className="font-display text-lg font-extrabold text-zinc-950">
               Marvarid <span className="text-rose-600">Girls</span>
             </div>
@@ -99,7 +99,7 @@ export function Footer({
             </ul>
           </div>
 
-          <div className="space-y-2.5">
+          <div className="col-span-2 lg:col-span-1 space-y-2.5">
             <h3 className="text-xs font-semibold uppercase tracking-wider text-zinc-950">
               {t.footer.support}
             </h3>

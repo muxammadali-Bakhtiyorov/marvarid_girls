@@ -36,6 +36,7 @@ import {
 } from '../utils/format';
 import { PaymentBrandMark } from './PaymentBadges';
 import { SafeImage } from './SafeImage';
+import { OrderConfirmModal } from './OrderConfirmModal';
 
 const LocationPickerModal = lazy(() =>
   import('./LocationPickerModal').then((m) => ({ default: m.LocationPickerModal })),
@@ -109,6 +110,7 @@ export function CartDrawer({
   const [isCheckingStatus, setIsCheckingStatus] = useState(false);
   const [copiedField, setCopiedField] = useState<'card' | 'orderId' | null>(null);
   const [isMapPickerOpen, setIsMapPickerOpen] = useState(false);
+  const [isConfirmModalOpen, setIsConfirmModalOpen] = useState(false);
   const [submitError, setSubmitError] = useState('');
   const [fieldErrors, setFieldErrors] = useState<{
     name?: string;
@@ -185,7 +187,7 @@ export function CartDrawer({
   );
   const isTelegramUnlinked = Boolean(user && user.provider === 'telegram' && !isGoogleVerified);
 
-  const handleSubmit = async (e: FormEvent) => {
+  const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
     if (enrichedItems.length === 0 || isSubmitting || !isGoogleVerified || !user) return;
 
@@ -212,6 +214,17 @@ export function CartDrawer({
     }
 
     setFieldErrors({});
+    setSubmitError('');
+    setIsConfirmModalOpen(true);
+  };
+
+  const handleConfirmOrder = async () => {
+    if (enrichedItems.length === 0 || isSubmitting || !isGoogleVerified || !user) return;
+
+    const cleanName = customerName.trim();
+    const cleanPhone = phone.trim();
+    const cleanAddress = address.trim();
+
     setSubmitError('');
     setIsSubmitting(true);
 
@@ -241,6 +254,7 @@ export function CartDrawer({
         ).catch(() => {});
       }
 
+      setIsConfirmModalOpen(false);
       setConfirmedOrder(created);
       setAppliedPromo(null);
       setPromoInput('');
@@ -252,6 +266,7 @@ export function CartDrawer({
   };
 
   const handleCloseDrawer = () => {
+    setIsConfirmModalOpen(false);
     setConfirmedOrder(null);
     setSubmitError('');
     setFieldErrors({});
@@ -1036,6 +1051,26 @@ export function CartDrawer({
           />
         </Suspense>
       )}
+
+      <OrderConfirmModal
+        lang={lang}
+        isOpen={isConfirmModalOpen}
+        items={enrichedItems}
+        customerName={customerName.trim()}
+        phone={phone.trim()}
+        deliveryMethod={deliveryMethod}
+        address={address.trim()}
+        appliedPromo={appliedPromo}
+        subtotalUzs={subtotalUzs}
+        discountUzs={discountUzs}
+        totalUzs={totalUzs}
+        isSubmitting={isSubmitting}
+        submitError={submitError}
+        onCancel={() => setIsConfirmModalOpen(false)}
+        onConfirm={() => {
+          void handleConfirmOrder();
+        }}
+      />
     </div>
   );
 }

@@ -161,6 +161,11 @@ export interface TranslationBundle {
     addressRequiredError: string;
     signInToCheckoutTitle: string;
     signInToCheckoutDesc: string;
+    confirmModalTitle: string;
+    confirmModalDesc: string;
+    confirmItemsLabel: (count: number) => string;
+    confirmCancelBtn: string;
+    confirmBuyBtn: string;
   };
   admin: {
     kicker: string;
@@ -582,6 +587,11 @@ export const TRANSLATIONS: Record<Language, TranslationBundle> = {
       signInToCheckoutTitle: 'Войдите через Google, чтобы оформить заказ',
       signInToCheckoutDesc:
         'Каталог доступен всем без входа. Подтверждение через Google защищает магазин от бот-заказов и сохраняет вашу историю покупок.',
+      confirmModalTitle: 'Подтвердите покупку',
+      confirmModalDesc: 'Проверьте выбранную одежду, адрес и сумму перед оформлением заказа.',
+      confirmItemsLabel: (count) => `Товары (${count})`,
+      confirmCancelBtn: 'Изменить',
+      confirmBuyBtn: 'Подтвердить покупку',
     },
     admin: {
       kicker: 'Панель управления · Операции магазина',
@@ -1087,6 +1097,11 @@ export const TRANSLATIONS: Record<Language, TranslationBundle> = {
       signInToCheckoutTitle: 'Buyurtma berish uchun Google orqali kiring',
       signInToCheckoutDesc:
         'Katalogni kirishsiz ko‘rish mumkin. Google orqali tasdiqlash do‘konni bot-buyurtmalardan himoya qiladi va xaridlar tarixini saqlaydi.',
+      confirmModalTitle: 'Xaridni tasdiqlang',
+      confirmModalDesc: 'Buyurtma berishdan oldin tanlangan kiyimlar, manzil va jami summani tekshiring.',
+      confirmItemsLabel: (count) => `Kiyimlar (${count})`,
+      confirmCancelBtn: 'Tahrirlash',
+      confirmBuyBtn: 'Xaridni tasdiqlash',
     },
     admin: {
       kicker: 'Admin panel · Do‘kon boshqaruvi',
@@ -1592,6 +1607,11 @@ export const TRANSLATIONS: Record<Language, TranslationBundle> = {
       signInToCheckoutTitle: 'Sign in with Google to place your order',
       signInToCheckoutDesc:
         'Browsing the catalog is open to everyone. Google verification protects checkout from spam bots and lets you track your orders.',
+      confirmModalTitle: 'Confirm Your Purchase',
+      confirmModalDesc: 'Review your clothes, delivery details, and total before placing the order.',
+      confirmItemsLabel: (count) => `Items (${count})`,
+      confirmCancelBtn: 'Go Back',
+      confirmBuyBtn: 'Confirm & Buy',
     },
     admin: {
       kicker: 'Admin Workspace · Store Operations',

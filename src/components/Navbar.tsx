@@ -77,8 +77,8 @@ export function Navbar({
 
   return (
     <header className="sticky top-0 z-40 bg-white/95 backdrop-blur-md border-b border-zinc-200">
-      <div className="max-w-7xl mx-auto px-3.5 sm:px-6 lg:px-8 h-14 sm:h-16 flex items-center justify-between gap-2 sm:gap-3 lg:gap-6">
-        {/* Zone 1: Single-line brand wordmark + contextual Home return button */}
+      <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 h-14 sm:h-16 flex items-center justify-between gap-2 sm:gap-3 lg:gap-6">
+        {/* Zone 1: Single-line brand wordmark + contextual Home return button on sm+ */}
         <div className="flex items-center gap-2 sm:gap-3 min-w-0">
           <button
             type="button"
@@ -86,7 +86,7 @@ export function Navbar({
               setMobileMenuOpen(false);
               onNavigateStorefront('All');
             }}
-            className="font-display text-base sm:text-xl font-extrabold tracking-tight text-zinc-900 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-600 rounded py-1"
+            className="font-display text-[15px] sm:text-xl font-extrabold tracking-tight text-zinc-900 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-600 rounded py-1"
           >
             Marvarid <span className="text-rose-600">Girls</span>
           </button>
@@ -99,16 +99,14 @@ export function Navbar({
             }}
             aria-label={t.nav.home}
             title={t.nav.home}
-            className={`${
-              activeRoute === 'storefront' ? 'hidden sm:inline-flex' : 'inline-flex'
-            } items-center gap-1.5 px-2.5 sm:px-3 py-1.5 min-h-[36px] rounded-lg border text-xs sm:text-sm font-semibold whitespace-nowrap shrink-0 transition-all duration-150 active:scale-[0.97] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-600 ${
+            className={`hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[36px] rounded-lg border text-sm font-semibold whitespace-nowrap shrink-0 transition-all duration-150 active:scale-[0.97] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-600 ${
               activeRoute === 'storefront'
                 ? 'border-zinc-200 bg-zinc-100/80 text-zinc-700 hover:border-zinc-400 hover:text-zinc-950'
                 : 'border-rose-300 bg-rose-50 text-rose-700 hover:bg-rose-100'
             }`}
           >
             <Home className="w-3.5 h-3.5 shrink-0" />
-            <span className="hidden sm:inline">{t.nav.home}</span>
+            <span>{t.nav.home}</span>
           </button>
         </div>
 
@@ -136,7 +134,7 @@ export function Navbar({
         </nav>
 
         {/* Zone 3: Language + AI Help + Account/Profile + Primary Bag + Mobile Menu */}
-        <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
+        <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
           <div
             role="group"
             aria-label="Language selector"

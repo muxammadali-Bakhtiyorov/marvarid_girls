@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { ArrowRight, ExternalLink, MapPin, QrCode, Ruler, Search, Sparkles, Truck, RefreshCw, ShieldCheck, X } from 'lucide-react';
+import { ArrowRight, ChevronDown, ExternalLink, MapPin, QrCode, Ruler, Search, Sparkles, Truck, RefreshCw, ShieldCheck, X } from 'lucide-react';
 import { HERO_LOOKBOOK_IMAGE } from '../data/initialStoreData';
 import { getLocalizedProductText, TRANSLATIONS, type Language } from '../i18n/translations';
 import type { AgeSizeKey, CategoryFilter, Product, ProductCategory, StandardAgeSizeKey } from '../types/store';
@@ -50,6 +50,7 @@ export function StorefrontView({
   const [isDesktop, setIsDesktop] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.matchMedia('(min-width: 1024px)').matches : false,
   );
+  const [openPromise, setOpenPromise] = useState<'delivery' | 'swap' | 'pay' | null>(null);
 
   useEffect(() => {
     const mq = window.matchMedia('(min-width: 1024px)');
@@ -530,8 +531,118 @@ export function StorefrontView({
 
       {/* 3. Promises */}
       <section className="border-t border-zinc-200 bg-zinc-50/70">
-        <div className="max-w-7xl mx-auto px-3.5 sm:px-6 lg:px-8 py-8 sm:py-12">
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-6 md:gap-8">
+        <div className="max-w-7xl mx-auto px-3.5 sm:px-6 lg:px-8 py-5 md:py-10">
+          {/* Mobile Compact Accordion Strip (< md) */}
+          <div className="md:hidden border border-zinc-200 rounded-xl bg-white divide-y divide-zinc-100 overflow-hidden">
+            <div>
+              <button
+                type="button"
+                aria-expanded={openPromise === 'delivery'}
+                onClick={() => setOpenPromise((prev) => (prev === 'delivery' ? null : 'delivery'))}
+                className="w-full px-3.5 py-3 min-h-[46px] flex items-center justify-between gap-3 text-left cursor-pointer"
+              >
+                <span className="inline-flex items-center gap-2.5 min-w-0">
+                  <Truck className="w-4 h-4 text-rose-600 shrink-0" strokeWidth={1.75} />
+                  <span className="font-display text-xs font-bold text-zinc-950 truncate">
+                    {t.promises.deliveryTitle}
+                  </span>
+                </span>
+                <ChevronDown
+                  className={`w-4 h-4 text-zinc-400 shrink-0 transition-transform duration-150 ${
+                    openPromise === 'delivery' ? 'rotate-180 text-zinc-700' : ''
+                  }`}
+                />
+              </button>
+              {openPromise === 'delivery' && (
+                <div className="px-3.5 pb-3.5 pl-10 space-y-2">
+                  <p className="text-xs text-zinc-600 leading-relaxed">
+                    {t.promises.deliveryDesc}
+                  </p>
+                  <div className="flex flex-wrap items-center gap-3 text-xs font-semibold">
+                    <a
+                      href={STORE_GOOGLE_MAPS_URL}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 text-rose-600 hover:text-rose-700"
+                    >
+                      <MapPin className="w-3.5 h-3.5 shrink-0" />
+                      <span>{t.location.googleMaps}</span>
+                      <ExternalLink className="w-3 h-3" />
+                    </a>
+                    <span className="text-zinc-300" aria-hidden="true">·</span>
+                    <a
+                      href={STORE_YANDEX_MAPS_URL}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 text-zinc-700 hover:text-rose-600"
+                    >
+                      <span>{t.location.yandexMaps}</span>
+                      <ExternalLink className="w-3 h-3" />
+                    </a>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div>
+              <button
+                type="button"
+                aria-expanded={openPromise === 'swap'}
+                onClick={() => setOpenPromise((prev) => (prev === 'swap' ? null : 'swap'))}
+                className="w-full px-3.5 py-3 min-h-[46px] flex items-center justify-between gap-3 text-left cursor-pointer"
+              >
+                <span className="inline-flex items-center gap-2.5 min-w-0">
+                  <RefreshCw className="w-4 h-4 text-rose-600 shrink-0" strokeWidth={1.75} />
+                  <span className="font-display text-xs font-bold text-zinc-950 truncate">
+                    {t.promises.swapTitle}
+                  </span>
+                </span>
+                <ChevronDown
+                  className={`w-4 h-4 text-zinc-400 shrink-0 transition-transform duration-150 ${
+                    openPromise === 'swap' ? 'rotate-180 text-zinc-700' : ''
+                  }`}
+                />
+              </button>
+              {openPromise === 'swap' && (
+                <div className="px-3.5 pb-3.5 pl-10">
+                  <p className="text-xs text-zinc-600 leading-relaxed">
+                    {t.promises.swapDesc}
+                  </p>
+                </div>
+              )}
+            </div>
+
+            <div>
+              <button
+                type="button"
+                aria-expanded={openPromise === 'pay'}
+                onClick={() => setOpenPromise((prev) => (prev === 'pay' ? null : 'pay'))}
+                className="w-full px-3.5 py-3 min-h-[46px] flex items-center justify-between gap-3 text-left cursor-pointer"
+              >
+                <span className="inline-flex items-center gap-2.5 min-w-0">
+                  <QrCode className="w-4 h-4 text-rose-600 shrink-0" strokeWidth={1.75} />
+                  <span className="font-display text-xs font-bold text-zinc-950 truncate">
+                    {t.promises.payTitle}
+                  </span>
+                </span>
+                <ChevronDown
+                  className={`w-4 h-4 text-zinc-400 shrink-0 transition-transform duration-150 ${
+                    openPromise === 'pay' ? 'rotate-180 text-zinc-700' : ''
+                  }`}
+                />
+              </button>
+              {openPromise === 'pay' && (
+                <div className="px-3.5 pb-3.5 pl-10">
+                  <p className="text-xs text-zinc-600 leading-relaxed">
+                    {t.promises.payDesc}
+                  </p>
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Desktop & Tablet 3-Column Grid (>= md) */}
+          <div className="hidden md:grid md:grid-cols-3 gap-8">
             <div className="space-y-2">
               <Truck className="w-5 h-5 text-rose-600" strokeWidth={1.75} />
               <h3 className="font-display text-base font-bold text-zinc-950">

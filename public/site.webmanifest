@@ -1,0 +1,16 @@
+{
+  "name": "Marvarid Girls — Одежда для девочек 8–16 лет",
+  "short_name": "Marvarid Girls",
+  "description": "Стильная повседневная одежда для девочек 8–16 лет в Ташкенте и по всему Узбекистану.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#ffffff",
+  "theme_color": "#e11d48",
+  "icons": [
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ]
+}

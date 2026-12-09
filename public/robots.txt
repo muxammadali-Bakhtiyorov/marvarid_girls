@@ -1,2 +1,5 @@
 User-agent: *
 Allow: /
+
+Sitemap: https://marvarid-girls-two.vercel.app/sitemap.xml
+Host: marvarid-girls-two.vercel.app

@@ -11,7 +11,7 @@
   ],
   "rewrites": [
     {
-      "source": "/(.*)",
+      "source": "/((?!assets/|src/|robots\\.txt|sitemap\\.xml|favicon\\.svg|site\\.webmanifest|google.*\\.html).*)",
       "destination": "/index.html"
     }
   ]

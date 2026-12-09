@@ -210,6 +210,27 @@ function getInitialDeepLinkProductId(): string | null {
   return null;
 }
 
+function getInitialCategory(): CategoryFilter {
+  if (typeof window === 'undefined') return 'All';
+  const raw = new URLSearchParams(window.location.search).get('category')?.trim();
+  if (
+    raw === 'All' ||
+    raw === 'Hoodies' ||
+    raw === 'Dresses' ||
+    raw === 'Denim' ||
+    raw === 'Sets' ||
+    raw === 'Sale'
+  ) {
+    return raw;
+  }
+  return 'All';
+}
+
+function getInitialSearchQuery(): string {
+  if (typeof window === 'undefined') return '';
+  return new URLSearchParams(window.location.search).get('q')?.trim() ?? '';
+}
+
 export default function App() {
   const [lang, setLang] = useState<Language>(getInitialLanguage);
   const [activeRoute, setActiveRoute] = useState<ActiveRoute>(getInitialRoute);
@@ -229,9 +250,9 @@ export default function App() {
   const [isCompletingTgAuth, setIsCompletingTgAuth] = useState(false);
 
   // Filters
-  const [selectedCategory, setSelectedCategory] = useState<CategoryFilter>('All');
+  const [selectedCategory, setSelectedCategory] = useState<CategoryFilter>(getInitialCategory);
   const [selectedAge, setSelectedAge] = useState<AgeSizeKey | 'All'>('All');
-  const [searchQuery, setSearchQuery] = useState('');
+  const [searchQuery, setSearchQuery] = useState<string>(getInitialSearchQuery);
 
   // Backend integration state
   const [apiBaseUrl, setApiBaseUrl] = useState<string | null>(() =>
@@ -310,21 +331,7 @@ export default function App() {
     }
   }, [lang]);
 
-  // Keep canonical & og:url in sync with the active origin/pathname for SEO
-  useEffect(() => {
-    const canonicalUrl = `${window.location.origin}${window.location.pathname}`;
-    let canonicalLink = document.head.querySelector<HTMLLinkElement>('link[rel="canonical"]');
-    if (!canonicalLink) {
-      canonicalLink = document.createElement('link');
-      canonicalLink.rel = 'canonical';
-      document.head.appendChild(canonicalLink);
-    }
-    canonicalLink.href = canonicalUrl;
-    const ogUrl = document.head.querySelector<HTMLMetaElement>('meta[property="og:url"]');
-    if (ogUrl) {
-      ogUrl.content = canonicalUrl;
-    }
-  }, [activeRoute, selectedProductId]);
+  // Dynamic SEO metadata + Product/ItemList JSON-LD is synced below after activeProduct is resolved.
 
   const showToast = useCallback((message: string, tone: 'success' | 'error' = 'success') => {
     setToast({ message, tone });
@@ -1006,6 +1013,168 @@ export default function App() {
     if (!activeProduct) return [];
     return products.filter((p) => p.status === 'published' && p.id !== activeProduct.id);
   }, [products, activeProduct]);
+
+  // Keep canonical, title, meta description, OG tags, and Product JSON-LD synced for Google Search
+  useEffect(() => {
+    const origin = window.location.origin;
+    const baseStoreUrl = `${origin}/`;
+    const isPdp = activeRoute === 'pdp' && Boolean(activeProduct);
+    const canonicalUrl = isPdp && activeProduct
+      ? `${origin}/?product=${encodeURIComponent(activeProduct.id)}`
+      : baseStoreUrl;
+
+    let canonicalLink = document.head.querySelector<HTMLLinkElement>('link[rel="canonical"]');
+    if (!canonicalLink) {
+      canonicalLink = document.createElement('link');
+      canonicalLink.rel = 'canonical';
+      document.head.appendChild(canonicalLink);
+    }
+    canonicalLink.href = canonicalUrl;
+
+    const toAbsoluteUrl = (img?: string): string => {
+      if (!img) return `${origin}/src/assets/images/hero_marvarid_lookbook_1795025117248.webp`;
+      if (img.startsWith('https://') || img.startsWith('http://')) return img;
+      return `${origin}${img.startsWith('/') ? '' : '/'}${img}`;
+    };
+
+    const defaultTitles: Record<Language, string> = {
+      ru: 'Marvarid Girls — Одежда для девочек 8–16 лет в Ташкенте',
+      uz: "Marvarid Girls — Toshkentda 8–16 yoshli qizlar kiyimlari do'koni",
+      en: 'Marvarid Girls — Everyday Girls Clothing (Ages 8–16) in Tashkent',
+    };
+    const defaultDescriptions: Record<Language, string> = {
+      ru: 'Магазин стильной повседневной одежды для девочек 8–16 лет в Ташкенте: платья, худи, джинсы и комплекты. Доставка по Узбекистану, оплата Payme, Click и Uzum.',
+      uz: "Toshkent va O'zbekiston bo'ylab 8–16 yoshli qizlar uchun zamonaviy kundalik kiyimlar: ko'ylaklar, xudi, jinsilar va to'plamlar. Tez yetkazib berish.",
+      en: 'Trendy everyday clothing store for girls aged 8–16 in Tashkent and across Uzbekistan: dresses, hoodies, denim, and matching sets.',
+    };
+
+    let pageTitle = defaultTitles[lang];
+    let pageDescription = defaultDescriptions[lang];
+    let ogImage = `${origin}/src/assets/images/hero_marvarid_lookbook_1795025117248.webp`;
+
+    if (isPdp && activeProduct) {
+      const localized = getLocalizedProductText(activeProduct.id, lang, {
+        title: activeProduct.title,
+        description: activeProduct.description,
+        fabric: activeProduct.fabric,
+        care: activeProduct.care,
+      });
+      pageTitle = `${localized.title} — Marvarid Girls`;
+      pageDescription = `${localized.description} ${formatUZS(activeProduct.priceUzs, lang)}`.slice(0, 160);
+      ogImage = toAbsoluteUrl(activeProduct.images[0]);
+    }
+
+    document.title = pageTitle;
+    const setMeta = (selector: string, content: string) => {
+      const el = document.head.querySelector<HTMLMetaElement>(selector);
+      if (el) el.content = content;
+    };
+    setMeta('meta[name="description"]', pageDescription);
+    setMeta('meta[property="og:url"]', canonicalUrl);
+    setMeta('meta[property="og:title"]', pageTitle);
+    setMeta('meta[property="og:description"]', pageDescription);
+    setMeta('meta[property="og:image"]', ogImage);
+    setMeta('meta[name="twitter:title"]', pageTitle);
+    setMeta('meta[name="twitter:description"]', pageDescription);
+    setMeta('meta[name="twitter:image"]', ogImage);
+
+    // Build dynamic Product / ItemList JSON-LD for Google Search Console Rich Results
+    const published = products.filter((p) => p.status === 'published');
+    const buildProductSchema = (prod: Product) => {
+      const loc = getLocalizedProductText(prod.id, lang, {
+        title: prod.title,
+        description: prod.description,
+        fabric: prod.fabric,
+        care: prod.care,
+      });
+      const inStock = getTotalStock(prod.ageSizes) > 0;
+      return {
+        '@type': 'Product',
+        name: loc.title,
+        description: loc.description,
+        image: prod.images.map(toAbsoluteUrl),
+        sku: prod.id,
+        category: prod.category,
+        brand: {
+          '@type': 'Brand',
+          name: 'Marvarid Girls',
+        },
+        offers: {
+          '@type': 'Offer',
+          url: `${origin}/?product=${encodeURIComponent(prod.id)}`,
+          priceCurrency: 'UZS',
+          price: String(Math.round(prod.priceUzs)),
+          availability: inStock
+            ? 'https://schema.org/InStock'
+            : 'https://schema.org/OutOfStock',
+          itemCondition: 'https://schema.org/NewCondition',
+          seller: {
+            '@type': 'ClothingStore',
+            name: 'Marvarid Girls',
+          },
+        },
+      };
+    };
+
+    const jsonLdPayload =
+      isPdp && activeProduct
+        ? {
+            '@context': 'https://schema.org',
+            '@graph': [
+              buildProductSchema(activeProduct),
+              {
+                '@type': 'BreadcrumbList',
+                itemListElement: [
+                  {
+                    '@type': 'ListItem',
+                    position: 1,
+                    name: 'Marvarid Girls',
+                    item: baseStoreUrl,
+                  },
+                  {
+                    '@type': 'ListItem',
+                    position: 2,
+                    name: activeProduct.category,
+                    item: `${origin}/?category=${encodeURIComponent(activeProduct.category)}`,
+                  },
+                  {
+                    '@type': 'ListItem',
+                    position: 3,
+                    name: activeProduct.title,
+                    item: canonicalUrl,
+                  },
+                ],
+              },
+            ],
+          }
+        : published.length > 0
+        ? {
+            '@context': 'https://schema.org',
+            '@type': 'ItemList',
+            name: 'Marvarid Girls — Каталог одежды для девочек 8–16 лет',
+            numberOfItems: Math.min(published.length, 12),
+            itemListElement: published.slice(0, 12).map((prod, idx) => ({
+              '@type': 'ListItem',
+              position: idx + 1,
+              url: `${origin}/?product=${encodeURIComponent(prod.id)}`,
+              item: buildProductSchema(prod),
+            })),
+          }
+        : null;
+
+    let scriptEl = document.head.querySelector<HTMLScriptElement>('#mg-dynamic-jsonld');
+    if (jsonLdPayload) {
+      if (!scriptEl) {
+        scriptEl = document.createElement('script');
+        scriptEl.id = 'mg-dynamic-jsonld';
+        scriptEl.type = 'application/ld+json';
+        document.head.appendChild(scriptEl);
+      }
+      scriptEl.textContent = JSON.stringify(jsonLdPayload);
+    } else if (scriptEl) {
+      scriptEl.remove();
+    }
+  }, [activeRoute, activeProduct, lang, products]);
 
   const bagCount = cart.reduce((sum, item) => sum + item.quantity, 0);
 

@@ -75,6 +75,17 @@
  *      created_at              timestamptz not null default now()
  *    );
  *
+ *    -- Optional (recommended) for Telegram /broadcast subscriber tracking:
+ *    create table if not exists telegram_users (
+ *      chat_id     bigint primary key,
+ *      username    text,
+ *      first_name  text,
+ *      lang        text not null default 'uz',
+ *      blocked     boolean not null default false,
+ *      last_seen_at timestamptz not null default now(),
+ *      created_at  timestamptz not null default now()
+ *    );
+ *
  *  Telegram webhook registration (once):
  *    curl "https://api.telegram.org/bot$TELEGRAM_BOT_TOKEN/setWebhook" \
  *      -d "url=https://YOUR_DOMAIN/api/telegram-webhook" \
@@ -2365,6 +2376,293 @@ function setCustomerLang(userId: number, lang: BotLang): void {
   tgCustomerLangs.set(userId, lang);
 }
 
+// =============================================================================
+// 7B. TELEGRAM SUBSCRIBER TRACKING & OWNER BROADCAST
+// =============================================================================
+
+const DEFAULT_UZ_RESTOCK_MESSAGE = [
+  'Assalomu alaykum! ✨',
+  '',
+  'Marvarid Girls do‘konimizga yangi to‘plam va modellar keldi! 👗🧥',
+  '8–16 yoshli qizlar uchun eng zamonaviy kiyimlarni hoziroq ko‘rib chiqing — o‘lchamlar soni cheklangan!',
+  '',
+  '🛍 Katalog: /catalog',
+].join('\n');
+
+const BROADCAST_MAX_LENGTH = 3500;
+const BROADCAST_DELAY_MS = 50; // ~20 msg/sec (safely below Telegram's 30 msg/sec limit)
+const PENDING_BROADCAST_TTL_MS = 15 * 60 * 1000;
+
+let telegramUsersTableUnavailable = false;
+let activeBroadcastRunning = false;
+
+const knownTelegramChatIds = new Set<string>();
+const pendingBroadcasts = new Map<
+  string,
+  { ownerChatId: number; text: string; createdAt: number }
+>();
+
+function parseNumericChatId(raw: unknown): number | null {
+  if (typeof raw === 'number' && Number.isSafeInteger(raw) && raw > 0) return raw;
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    const withoutPrefix = trimmed.startsWith('tg:') ? trimmed.slice(3) : trimmed;
+    if (/^\d{4,20}$/.test(withoutPrefix)) {
+      const n = Number(withoutPrefix);
+      if (Number.isSafeInteger(n) && n > 0) return n;
+    }
+  }
+  return null;
+}
+
+function trackTelegramSubscriber(user: TgUser | undefined, chatId: number, lang?: BotLang): void {
+  if (!user || user.is_bot || chatId <= 0) return;
+  const chatIdStr = String(chatId);
+  if (knownTelegramChatIds.size > 20_000) knownTelegramChatIds.clear();
+  knownTelegramChatIds.add(chatIdStr);
+
+  if (telegramUsersTableUnavailable) return;
+  void (async () => {
+    try {
+      const { error } = await supabase.from('telegram_users').upsert(
+        {
+          chat_id: chatId,
+          username: user.username ?? null,
+          first_name: (user.first_name ?? '').slice(0, 120) || null,
+          lang: lang ?? resolveCustomerLang(user.id, user.language_code),
+          blocked: false,
+          last_seen_at: new Date().toISOString(),
+        },
+        { onConflict: 'chat_id' },
+      );
+      if (error && (error.code === '42P01' || error.code === 'PGRST205')) {
+        telegramUsersTableUnavailable = true;
+      }
+    } catch {
+      // Non-fatal; in-memory set + orders/links fallback still apply
+    }
+  })();
+}
+
+async function markTelegramUserBlocked(chatId: number): Promise<void> {
+  if (telegramUsersTableUnavailable) return;
+  try {
+    const { error } = await supabase
+      .from('telegram_users')
+      .update({ blocked: true, last_seen_at: new Date().toISOString() })
+      .eq('chat_id', chatId);
+    if (error && (error.code === '42P01' || error.code === 'PGRST205')) {
+      telegramUsersTableUnavailable = true;
+    }
+  } catch {
+    // ignore
+  }
+}
+
+async function collectBroadcastRecipients(): Promise<{
+  chatIds: number[];
+  sources: { telegramUsers: number; orders: number; googleLinks: number; memory: number };
+}> {
+  const adminSet = new Set(config.adminTelegramIds);
+  const recipientSet = new Set<string>();
+  const sources = { telegramUsers: 0, orders: 0, googleLinks: 0, memory: 0 };
+
+  const addIfValid = (raw: unknown, sourceKey: keyof typeof sources) => {
+    const id = parseNumericChatId(raw);
+    if (!id) return;
+    const key = String(id);
+    if (adminSet.has(key)) return;
+    if (!recipientSet.has(key)) {
+      recipientSet.add(key);
+      sources[sourceKey] += 1;
+    }
+  };
+
+  // 1. Dedicated telegram_users table (if created)
+  if (!telegramUsersTableUnavailable) {
+    try {
+      const { data, error } = await supabase
+        .from('telegram_users')
+        .select('chat_id')
+        .eq('blocked', false)
+        .limit(10_000);
+      if (error && (error.code === '42P01' || error.code === 'PGRST205')) {
+        telegramUsersTableUnavailable = true;
+      } else if (Array.isArray(data)) {
+        for (const row of data) {
+          addIfValid((row as { chat_id?: unknown }).chat_id, 'telegramUsers');
+        }
+      }
+    } catch {
+      // continue with fallback sources
+    }
+  }
+
+  // 2. Existing customers from orders (reaches past buyers immediately)
+  try {
+    const { data } = await supabase
+      .from('orders')
+      .select('customer_tg_chat_id,customer_tg_user_id,user_uid')
+      .limit(10_000);
+    if (Array.isArray(data)) {
+      for (const row of data) {
+        const r = row as {
+          customer_tg_chat_id?: unknown;
+          customer_tg_user_id?: unknown;
+          user_uid?: unknown;
+        };
+        addIfValid(r.customer_tg_chat_id, 'orders');
+        addIfValid(r.customer_tg_user_id, 'orders');
+        if (typeof r.user_uid === 'string' && r.user_uid.startsWith('tg:')) {
+          addIfValid(r.user_uid, 'orders');
+        }
+      }
+    }
+  } catch {
+    // ignore
+  }
+
+  // 3. Users who linked Google inside Telegram Mini App
+  if (!tgGoogleLinksTableUnavailable) {
+    try {
+      const { data, error } = await supabase
+        .from('telegram_google_links')
+        .select('tg_uid')
+        .limit(10_000);
+      if (error && (error.code === '42P01' || error.code === 'PGRST205')) {
+        tgGoogleLinksTableUnavailable = true;
+      } else if (Array.isArray(data)) {
+        for (const row of data) {
+          addIfValid((row as { tg_uid?: unknown }).tg_uid, 'googleLinks');
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  // 4. In-memory chat IDs seen since server start
+  for (const rawId of knownTelegramChatIds) {
+    addIfValid(rawId, 'memory');
+  }
+
+  return {
+    chatIds: [...recipientSet].map((id) => Number(id)),
+    sources,
+  };
+}
+
+function buildBroadcastMarkup(): Record<string, unknown> | undefined {
+  const miniAppUrl = buildMiniAppUrl(null, 'uz');
+  if (!miniAppUrl) return undefined;
+  return {
+    inline_keyboard: [[{ text: '🛍 Yangi to‘plamni ko‘rish', web_app: { url: miniAppUrl } }]],
+  };
+}
+
+async function executeTelegramBroadcast(text: string): Promise<{
+  total: number;
+  sent: number;
+  blocked: number;
+  failed: number;
+  sources: { telegramUsers: number; orders: number; googleLinks: number; memory: number };
+}> {
+  if (activeBroadcastRunning) {
+    throw new UserFacingError('Рассылка уже выполняется. Дождитесь завершения.');
+  }
+  activeBroadcastRunning = true;
+  try {
+    const { chatIds, sources } = await collectBroadcastRecipients();
+    const html = escapeHtml(text);
+    const replyMarkup = buildBroadcastMarkup();
+
+    let sent = 0;
+    let blocked = 0;
+    let failed = 0;
+
+    for (let i = 0; i < chatIds.length; i += 1) {
+      const targetId = chatIds[i];
+      const res = await sendTelegramMessageWithResult(targetId, html, replyMarkup);
+      if (res.ok) {
+        sent += 1;
+      } else if (res.error && /blocked|deactivated|chat not found/i.test(res.error)) {
+        blocked += 1;
+        await markTelegramUserBlocked(targetId);
+      } else {
+        failed += 1;
+      }
+      if (i < chatIds.length - 1) {
+        await new Promise((resolve) => setTimeout(resolve, BROADCAST_DELAY_MS));
+      }
+    }
+
+    return { total: chatIds.length, sent, blocked, failed, sources };
+  } finally {
+    activeBroadcastRunning = false;
+  }
+}
+
+async function handleOwnerBroadcastCallback(query: TgCallbackQuery): Promise<void> {
+  const userId = query.from.id;
+  const chatId = query.message?.chat.id ?? userId;
+  const data = (query.data ?? '').trim();
+
+  if (!isTelegramOwner(userId)) {
+    await answerCallbackQuery(query.id, 'Нет доступа', true);
+    return;
+  }
+
+  if (query.message?.message_id) {
+    await clearTelegramInlineKeyboard(chatId, query.message.message_id);
+  }
+
+  const colonIdx = data.indexOf(':');
+  const action = colonIdx >= 0 ? data.slice(0, colonIdx) : data;
+  const token = colonIdx >= 0 ? data.slice(colonIdx + 1) : '';
+
+  if (action === 'owner_broadcast_cancel') {
+    if (token) pendingBroadcasts.delete(token);
+    await answerCallbackQuery(query.id, 'Отменено');
+    await sendTelegramMessage(chatId, '❌ Рассылка отменена.');
+    return;
+  }
+
+  if (action === 'owner_broadcast_send') {
+    const pending = pendingBroadcasts.get(token);
+    if (!pending || pending.ownerChatId !== chatId || Date.now() - pending.createdAt > PENDING_BROADCAST_TTL_MS) {
+      pendingBroadcasts.delete(token);
+      await answerCallbackQuery(query.id, 'Запрос устарел', true);
+      await sendTelegramMessage(chatId, '⏳ Время подтверждения истекло. Отправьте /broadcast снова.');
+      return;
+    }
+    pendingBroadcasts.delete(token);
+    await answerCallbackQuery(query.id, 'Запускаю рассылку…');
+    await sendTelegramMessage(chatId, '📤 Начинаю отправку сообщений пользователям…');
+
+    try {
+      const result = await executeTelegramBroadcast(pending.text);
+      await sendTelegramMessage(
+        chatId,
+        [
+          '✅ <b>Рассылка завершена</b>',
+          `👥 Найдено получателей: <b>${result.total}</b>`,
+          `📨 Доставлено: <b>${result.sent}</b>`,
+          `🚫 Заблокировали / недоступны: <b>${result.blocked}</b>`,
+          `⚠️ Ошибки: <b>${result.failed}</b>`,
+          telegramUsersTableUnavailable
+            ? '\n<i>Совет: создайте таблицу <code>telegram_users</code> в Supabase, чтобы бот сохранял всех, кто нажимает /start (сейчас видны заказы, привязанные аккаунты и активные чаты).</i>'
+            : '',
+        ]
+          .filter(Boolean)
+          .join('\n'),
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Ошибка рассылки';
+      await sendTelegramMessage(chatId, `⚠️ ${escapeHtml(msg)}`);
+    }
+  }
+}
+
 function buildMiniAppUrl(productId?: string | null, lang: BotLang = 'uz'): string | null {
   if (!config.miniAppUrl || !config.miniAppUrl.startsWith('https://')) {
     return null;
@@ -3376,9 +3674,15 @@ async function handleOwnerPhotoCallback(query: TgCallbackQuery): Promise<void> {
 /** Processes a single Telegram update (runs after we've already replied 200). */
 async function handleTelegramUpdate(update: TgUpdate): Promise<void> {
   if (update.callback_query) {
+    const cbChatId = update.callback_query.message?.chat.id ?? update.callback_query.from.id;
+    trackTelegramSubscriber(update.callback_query.from, cbChatId);
     const cbData = (update.callback_query.data ?? '').trim();
     if (cbData.startsWith('qr_approve:') || cbData.startsWith('qr_reject:')) {
       await handleAdminReceiptCallback(update.callback_query);
+      return;
+    }
+    if (cbData.startsWith('owner_broadcast')) {
+      await handleOwnerBroadcastCallback(update.callback_query);
       return;
     }
     if (cbData.startsWith('owner_add_photos')) {
@@ -3395,6 +3699,7 @@ async function handleTelegramUpdate(update: TgUpdate): Promise<void> {
 
   const userId = message.from.id;
   const chatId = message.chat.id;
+  trackTelegramSubscriber(message.from, chatId);
   const rawText = (message.text ?? '').trim();
 
   // Owner preview toggle & secret upload unlock commands (/upload <secret> or /owner <secret>)
@@ -3491,11 +3796,61 @@ async function handleTelegramUpdate(update: TgUpdate): Promise<void> {
       );
       return;
     }
+    if (text.startsWith('/broadcast')) {
+      const customText = text.replace(/^\/broadcast(?:@\w+)?\s*/i, '').trim();
+      const messageText = customText || DEFAULT_UZ_RESTOCK_MESSAGE;
+      if (messageText.length > BROADCAST_MAX_LENGTH) {
+        await sendTelegramMessage(
+          chatId,
+          `⚠️ Сообщение слишком длинное (${messageText.length} символов). Максимум — ${BROADCAST_MAX_LENGTH}.`,
+        );
+        return;
+      }
+      const { chatIds, sources } = await collectBroadcastRecipients();
+      if (chatIds.length === 0) {
+        await sendTelegramMessage(
+          chatId,
+          'ℹ️ Пока нет сохранённых получателей для рассылки.\n' +
+            'Создайте таблицу <code>telegram_users</code> в Supabase (SQL в начале <code>backend/server.ts</code>), чтобы бот автоматически сохранял каждого пользователя после /start.',
+        );
+        return;
+      }
+      const token = crypto.randomBytes(8).toString('hex');
+      if (pendingBroadcasts.size > 50) pendingBroadcasts.clear();
+      pendingBroadcasts.set(token, { ownerChatId: chatId, text: messageText, createdAt: Date.now() });
+
+      await sendTelegramMessage(
+        chatId,
+        [
+          `📣 <b>Подтверждение рассылки</b> (${chatIds.length} пол.)`,
+          `<i>Источники: users=${sources.telegramUsers}, orders=${sources.orders}, links=${sources.googleLinks}, active=${sources.memory}</i>`,
+          '',
+          escapeHtml(messageText),
+          '',
+          customText
+            ? 'Отправить это сообщение всем пользователям?'
+            : '<i>Использован готовый узбекский текст о новом поступлении. Чтобы написать свой — отправьте</i> <code>/broadcast ваш текст</code>.',
+        ].join('\n'),
+        {
+          inline_keyboard: [
+            [
+              {
+                text: `✅ Отправить (${chatIds.length})`,
+                callback_data: `owner_broadcast_send:${token}`,
+              },
+              { text: '❌ Отмена', callback_data: `owner_broadcast_cancel:${token}` },
+            ],
+          ],
+        },
+      );
+      return;
+    }
     if (text.startsWith('/start') || text.startsWith('/help')) {
       pendingSessions.delete(chatId);
       await sendTelegramMessage(
         chatId,
         `👋 <b>Бот магазина Marvarid Girls (Владелец)</b>\n\n${CAPTION_FORMAT_HELP}\n\n` +
+          `• <code>/broadcast</code> — рассылка всем пользователям (с готовым узбекским текстом или <code>/broadcast текст</code>)\n` +
           `• <code>/miniapp</code> — проверить URL для кнопки «Открыть» в @BotFather\n` +
           `• <code>/customer</code> — посмотреть бота глазами клиента или проверить оплату по QR`,
         { remove_keyboard: true },
@@ -6702,6 +7057,51 @@ app.patch(
   }),
 );
 
+/** Admin: broadcast a plain-text announcement to all known Telegram bot users. */
+app.post(
+  '/api/admin/broadcast',
+  requireAdmin,
+  asyncHandler(async (req, res) => {
+    const body = isRecord(req.body) ? req.body : {};
+    const dryRun = body.dryRun === true;
+    const rawMessage =
+      typeof body.message === 'string' && body.message.trim() !== ''
+        ? body.message.trim()
+        : DEFAULT_UZ_RESTOCK_MESSAGE;
+
+    if (rawMessage.length > BROADCAST_MAX_LENGTH) {
+      res.status(400).json({
+        ok: false,
+        error: `Message must be ${BROADCAST_MAX_LENGTH} characters or fewer.`,
+      });
+      return;
+    }
+
+    if (dryRun) {
+      const { chatIds, sources } = await collectBroadcastRecipients();
+      res.status(200).json({
+        ok: true,
+        dryRun: true,
+        recipientCount: chatIds.length,
+        sources,
+        message: rawMessage,
+      });
+      return;
+    }
+
+    try {
+      const result = await executeTelegramBroadcast(rawMessage);
+      res.status(200).json({ ok: true, ...result });
+    } catch (err) {
+      if (err instanceof UserFacingError) {
+        res.status(409).json({ ok: false, error: err.message });
+        return;
+      }
+      throw err;
+    }
+  }),
+);
+
 /**
  * Telegram webhook.
  * We ALWAYS answer 200 quickly: if we returned an error Telegram would retry
@@ -6846,6 +7246,9 @@ setInterval(() => {
   }
   for (const [k, s] of verifiedTgGoogleLinksByTgUid) {
     if (now > s.expiresAt) verifiedTgGoogleLinksByTgUid.delete(k);
+  }
+  for (const [k, s] of pendingBroadcasts) {
+    if (now - s.createdAt > PENDING_BROADCAST_TTL_MS) pendingBroadcasts.delete(k);
   }
   if (orderMetaFallbackCache.size > 1500) {
     orderMetaFallbackCache.clear();

@@ -2393,7 +2393,8 @@ const BROADCAST_MAX_LENGTH = 3500;
 const BROADCAST_DELAY_MS = 50; // ~20 msg/sec (safely below Telegram's 30 msg/sec limit)
 const PENDING_BROADCAST_TTL_MS = 15 * 60 * 1000;
 
-let telegramUsersTableUnavailable = false;
+const TELEGRAM_USERS_RETRY_MS = 60_000;
+let telegramUsersRetryAfter = 0;
 let activeBroadcastRunning = false;
 
 const knownTelegramChatIds = new Set<string>();
@@ -2421,7 +2422,7 @@ function trackTelegramSubscriber(user: TgUser | undefined, chatId: number, lang?
   if (knownTelegramChatIds.size > 20_000) knownTelegramChatIds.clear();
   knownTelegramChatIds.add(chatIdStr);
 
-  if (telegramUsersTableUnavailable) return;
+  if (Date.now() < telegramUsersRetryAfter) return;
   void (async () => {
     try {
       const { error } = await supabase.from('telegram_users').upsert(
@@ -2435,8 +2436,10 @@ function trackTelegramSubscriber(user: TgUser | undefined, chatId: number, lang?
         },
         { onConflict: 'chat_id' },
       );
-      if (error && (error.code === '42P01' || error.code === 'PGRST205')) {
-        telegramUsersTableUnavailable = true;
+      if (!error) {
+        telegramUsersRetryAfter = 0;
+      } else if (error.code === '42P01' || error.code === 'PGRST205') {
+        telegramUsersRetryAfter = Date.now() + TELEGRAM_USERS_RETRY_MS;
       }
     } catch {
       // Non-fatal; in-memory set + orders/links fallback still apply
@@ -2445,14 +2448,16 @@ function trackTelegramSubscriber(user: TgUser | undefined, chatId: number, lang?
 }
 
 async function markTelegramUserBlocked(chatId: number): Promise<void> {
-  if (telegramUsersTableUnavailable) return;
+  if (Date.now() < telegramUsersRetryAfter) return;
   try {
     const { error } = await supabase
       .from('telegram_users')
       .update({ blocked: true, last_seen_at: new Date().toISOString() })
       .eq('chat_id', chatId);
-    if (error && (error.code === '42P01' || error.code === 'PGRST205')) {
-      telegramUsersTableUnavailable = true;
+    if (!error) {
+      telegramUsersRetryAfter = 0;
+    } else if (error.code === '42P01' || error.code === 'PGRST205') {
+      telegramUsersRetryAfter = Date.now() + TELEGRAM_USERS_RETRY_MS;
     }
   } catch {
     // ignore
@@ -2462,10 +2467,26 @@ async function markTelegramUserBlocked(chatId: number): Promise<void> {
 async function collectBroadcastRecipients(): Promise<{
   chatIds: number[];
   sources: { telegramUsers: number; orders: number; googleLinks: number; memory: number };
+  diagnostics: {
+    telegramUsersTableOk: boolean;
+    ordersRowsScanned: number;
+    ordersError?: string;
+    googleLinksTableOk: boolean;
+  };
 }> {
   const adminSet = new Set(config.adminTelegramIds);
   const recipientSet = new Set<string>();
   const sources = { telegramUsers: 0, orders: 0, googleLinks: 0, memory: 0 };
+  const diagnostics: {
+    telegramUsersTableOk: boolean;
+    ordersRowsScanned: number;
+    ordersError?: string;
+    googleLinksTableOk: boolean;
+  } = {
+    telegramUsersTableOk: false,
+    ordersRowsScanned: 0,
+    googleLinksTableOk: !tgGoogleLinksTableUnavailable,
+  };
 
   const addIfValid = (raw: unknown, sourceKey: keyof typeof sources) => {
     const id = parseNumericChatId(raw);
@@ -2478,34 +2499,44 @@ async function collectBroadcastRecipients(): Promise<{
     }
   };
 
-  // 1. Dedicated telegram_users table (if created)
-  if (!telegramUsersTableUnavailable) {
-    try {
-      const { data, error } = await supabase
-        .from('telegram_users')
-        .select('chat_id')
-        .eq('blocked', false)
-        .limit(10_000);
-      if (error && (error.code === '42P01' || error.code === 'PGRST205')) {
-        telegramUsersTableUnavailable = true;
-      } else if (Array.isArray(data)) {
-        for (const row of data) {
-          addIfValid((row as { chat_id?: unknown }).chat_id, 'telegramUsers');
-        }
+  // 1. Dedicated telegram_users table (always probed on /broadcast so newly created tables work immediately)
+  try {
+    const { data, error } = await supabase
+      .from('telegram_users')
+      .select('chat_id,blocked')
+      .limit(10_000);
+    if (error && (error.code === '42P01' || error.code === 'PGRST205')) {
+      telegramUsersRetryAfter = Date.now() + TELEGRAM_USERS_RETRY_MS;
+      diagnostics.telegramUsersTableOk = false;
+    } else if (!error && Array.isArray(data)) {
+      telegramUsersRetryAfter = 0;
+      diagnostics.telegramUsersTableOk = true;
+      for (const row of data) {
+        const r = row as { chat_id?: unknown; blocked?: unknown };
+        if (r.blocked === true) continue;
+        addIfValid(r.chat_id, 'telegramUsers');
       }
-    } catch {
-      // continue with fallback sources
+    } else if (error) {
+      diagnostics.telegramUsersTableOk = false;
     }
+  } catch {
+    diagnostics.telegramUsersTableOk = false;
   }
 
-  // 2. Existing customers from orders (reaches past buyers immediately)
+  // 2. Existing customers from orders (with fallback to select('*') if optional columns differ)
   try {
-    const { data } = await supabase
+    let ordersRes = await supabase
       .from('orders')
       .select('customer_tg_chat_id,customer_tg_user_id,user_uid')
       .limit(10_000);
-    if (Array.isArray(data)) {
-      for (const row of data) {
+    if (ordersRes.error) {
+      ordersRes = await supabase.from('orders').select('*').limit(10_000);
+    }
+    if (ordersRes.error) {
+      diagnostics.ordersError = ordersRes.error.message;
+    } else if (Array.isArray(ordersRes.data)) {
+      diagnostics.ordersRowsScanned = ordersRes.data.length;
+      for (const row of ordersRes.data) {
         const r = row as {
           customer_tg_chat_id?: unknown;
           customer_tg_user_id?: unknown;
@@ -2518,8 +2549,17 @@ async function collectBroadcastRecipients(): Promise<{
         }
       }
     }
-  } catch {
-    // ignore
+  } catch (err) {
+    diagnostics.ordersError = err instanceof Error ? err.message : 'orders query failed';
+  }
+
+  // 2b. Include any metadata cached in memory for orders created before column migrations
+  for (const meta of orderMetaFallbackCache.values()) {
+    addIfValid(meta.customer_tg_chat_id, 'orders');
+    addIfValid(meta.customer_tg_user_id, 'orders');
+    if (typeof meta.user_uid === 'string' && meta.user_uid.startsWith('tg:')) {
+      addIfValid(meta.user_uid, 'orders');
+    }
   }
 
   // 3. Users who linked Google inside Telegram Mini App
@@ -2531,13 +2571,15 @@ async function collectBroadcastRecipients(): Promise<{
         .limit(10_000);
       if (error && (error.code === '42P01' || error.code === 'PGRST205')) {
         tgGoogleLinksTableUnavailable = true;
-      } else if (Array.isArray(data)) {
+        diagnostics.googleLinksTableOk = false;
+      } else if (!error && Array.isArray(data)) {
+        diagnostics.googleLinksTableOk = true;
         for (const row of data) {
           addIfValid((row as { tg_uid?: unknown }).tg_uid, 'googleLinks');
         }
       }
     } catch {
-      // ignore
+      diagnostics.googleLinksTableOk = false;
     }
   }
 
@@ -2549,6 +2591,7 @@ async function collectBroadcastRecipients(): Promise<{
   return {
     chatIds: [...recipientSet].map((id) => Number(id)),
     sources,
+    diagnostics,
   };
 }
 
@@ -2649,7 +2692,7 @@ async function handleOwnerBroadcastCallback(query: TgCallbackQuery): Promise<voi
           `📨 Доставлено: <b>${result.sent}</b>`,
           `🚫 Заблокировали / недоступны: <b>${result.blocked}</b>`,
           `⚠️ Ошибки: <b>${result.failed}</b>`,
-          telegramUsersTableUnavailable
+          telegramUsersRetryAfter > Date.now()
             ? '\n<i>Совет: создайте таблицу <code>telegram_users</code> в Supabase, чтобы бот сохранял всех, кто нажимает /start (сейчас видны заказы, привязанные аккаунты и активные чаты).</i>'
             : '',
         ]
@@ -3806,11 +3849,12 @@ async function handleTelegramUpdate(update: TgUpdate): Promise<void> {
         );
         return;
       }
-      const { chatIds, sources } = await collectBroadcastRecipients();
+      const { chatIds, sources, diagnostics } = await collectBroadcastRecipients();
       if (chatIds.length === 0) {
         await sendTelegramMessage(
           chatId,
           'ℹ️ Пока нет сохранённых получателей для рассылки.\n' +
+            `<i>Статус telegram_users: ${diagnostics.telegramUsersTableOk ? 'подключена (0 польз.)' : 'не создана'} | проверено заказов: ${diagnostics.ordersRowsScanned}</i>\n\n` +
             'Создайте таблицу <code>telegram_users</code> в Supabase (SQL в начале <code>backend/server.ts</code>), чтобы бот автоматически сохранял каждого пользователя после /start.',
         );
         return;
@@ -3819,18 +3863,27 @@ async function handleTelegramUpdate(update: TgUpdate): Promise<void> {
       if (pendingBroadcasts.size > 50) pendingBroadcasts.clear();
       pendingBroadcasts.set(token, { ownerChatId: chatId, text: messageText, createdAt: Date.now() });
 
+      const tableHint = !diagnostics.telegramUsersTableOk
+        ? '⚠️ Таблица <code>telegram_users</code> не создана в Supabase — видны только старые заказы.'
+        : sources.telegramUsers === 0
+        ? 'ℹ️ Таблица <code>telegram_users</code> подключена, но пуста (новые пользователи будут сохраняться после /start).'
+        : '';
+
       await sendTelegramMessage(
         chatId,
         [
           `📣 <b>Подтверждение рассылки</b> (${chatIds.length} пол.)`,
-          `<i>Источники: users=${sources.telegramUsers}, orders=${sources.orders}, links=${sources.googleLinks}, active=${sources.memory}</i>`,
+          `<i>Источники: users=${sources.telegramUsers}, orders=${sources.orders} (из ${diagnostics.ordersRowsScanned} зак.), links=${sources.googleLinks}, active=${sources.memory}</i>`,
+          tableHint,
           '',
           escapeHtml(messageText),
           '',
           customText
             ? 'Отправить это сообщение всем пользователям?'
             : '<i>Использован готовый узбекский текст о новом поступлении. Чтобы написать свой — отправьте</i> <code>/broadcast ваш текст</code>.',
-        ].join('\n'),
+        ]
+          .filter((line) => line !== undefined)
+          .join('\n'),
         {
           inline_keyboard: [
             [
